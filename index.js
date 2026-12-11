@@ -1178,3 +1178,767 @@ async function handleTicketCommands(message, command, args, prefix) {
 // ENDE TEIL 1 - WEITER MIT TEIL 2
 // Teil 2 startet mit: handleEconomyCommands + handleLevelCommands + handleFunCommands
 // ============================================================================
+
+
+// ============================================================================
+// BENI BOT v9.0 - TEIL 2 / 3
+// LEVEL + ECONOMY + FUN + USER
+// Zeilen: 1000+
+// WICHTIG: Unter Teil 1 einfügen, vor Teil 3
+// ============================================================================
+
+// ============================================================================
+// 13. LEVEL COMMANDS - ALLE WIE VORHER
+// ============================================================================
+
+async function handleLevelCommands(message, command, args, prefix) {
+
+  // !rank
+  if (command === '!rank') {
+    const target = message.mentions.users.first() || message.author;
+    const u = await getOrCreateLevel(target.id, message.guild.id);
+    if (!u) return replyEmbed(message, 'Fehler', 'Level nicht gefunden.', BOT_COLOR_RED);
+    const needed = getNeededXp(u.level);
+    const percent = Math.min(100, Math.floor((u.xp / needed) * 100));
+    const filled = Math.floor(percent / 5);
+    const empty = 20 - filled;
+    const bar = '█'.repeat(filled) + '░'.repeat(empty);
+    const rankAll = await Level.find({ guildId: message.guild.id }).sort({ level: -1, xp: -1 });
+    const rankPos = rankAll.findIndex(x => x.userId === target.id) + 1;
+    await reactDone(message);
+    return replyEmbed(message, `Rank - ${target.username}`, '', BOT_COLOR_MAIN, [
+      { name: 'Rank', value: `#${rankPos || 'Unbekannt'}`, inline: true },
+      { name: 'Level', value: `${u.level}`, inline: true },
+      { name: 'XP', value: `${u.xp} / ${needed}`, inline: true },
+      { name: 'Fortschritt', value: `${bar} ${percent}%`, inline: false },
+      { name: 'Nachrichten', value: `${u.messages}`, inline: true },
+      { name: 'Voice-Time', value: formatVoice(u.voiceTime), inline: true },
+      { name: 'Gesamt XP', value: `${u.totalXp}`, inline: true }
+    ]);
+  }
+
+  // !leaderboard / !lb
+  if (command === '!leaderboard' || command === '!lb') {
+    const top = await Level.find({ guildId: message.guild.id }).sort({ level: -1, xp: -1 }).limit(10);
+    if (!top.length) return replyEmbed(message, 'Leaderboard', 'Noch keiner auf dem Leaderboard.', BOT_COLOR_RED);
+    let desc = '';
+    const medals = ['1.', '2.', '3.'];
+    for (let i = 0; i < top.length; i++) {
+      const u = top[i];
+      const m = await message.guild.members.fetch(u.userId).catch(() => null);
+      const n = m ? m.user.username : 'Unbekannt';
+      desc += `${medals[i] || `${i + 1}.`} ${n} - Level ${u.level} | ${u.xp} XP | ${u.messages} Nachrichten | ${formatVoice(u.voiceTime)}\n`;
+    }
+    await reactDone(message);
+    return replyEmbed(message, `Leaderboard - ${message.guild.name}`, desc, BOT_COLOR_YELLOW);
+  }
+
+  // !leveldashboard
+  if (command === '!leveldashboard') {
+    const cfg = await getConfig(message.guild.id);
+    const tu = await Level.countDocuments({ guildId: message.guild.id });
+    const topU = await Level.findOne({ guildId: message.guild.id }).sort({ level: -1, xp: -1 });
+    const tot = await Level.aggregate([{ $match: { guildId: message.guild.id } }, { $group: { _id: null, total: { $sum: '$totalXp' }, msgs: { $sum: '$messages' }, voice: { $sum: '$voiceTime' } } }]);
+    const lrs = await LevelRole.find({ guildId: message.guild.id }).sort({ level: 1 });
+    let topN = 'Niemand';
+    if (topU) {
+      const m = await message.guild.members.fetch(topU.userId).catch(() => null);
+      topN = m ? `${m.user.username} (Level ${topU.level})` : `Level ${topU.level}`;
+    }
+    await reactDone(message);
+    return replyEmbed(message, `Level Dashboard - ${message.guild.name}`, 'Übersicht über das Level-System', BOT_COLOR_MAIN, [
+      { name: 'User mit XP', value: `${tu}`, inline: true },
+      { name: 'Gesamt XP', value: `${tot[0]?.total || 0}`, inline: true },
+      { name: 'Top User', value: topN, inline: true },
+      { name: 'Gesamt Nachrichten', value: `${tot[0]?.msgs || 0}`, inline: true },
+      { name: 'Gesamt Voice-Time', value: formatVoice(tot[0]?.voice || 0), inline: true },
+      { name: 'Level-Up Channel', value: cfg?.levelupChannelId ? `<#${cfg.levelupChannelId}>` : 'Nicht gesetzt', inline: false },
+      { name: 'Level-Rollen', value: lrs.length ? lrs.map(r => `Level ${r.level} -> <@&${r.roleId}>`).join('\n') : 'Keine Level-Rollen gesetzt', inline: false }
+    ]);
+  }
+
+  // !levelups / !levelupchannel
+  if (command === '!levelups' || command === '!levelupchannel') {
+    if (!isOwnerOrAdmin(message.member)) return replyEmbed(message, 'Keine Berechtigung', 'Nur Admins.', BOT_COLOR_RED);
+    const ch = message.mentions.channels.first();
+    if (!ch) return replyEmbed(message, 'Level-Ups', 'Benutzung: `!levelups #channel`', BOT_COLOR_RED);
+    await GuildConfig.findOneAndUpdate({ guildId: message.guild.id }, { levelupChannelId: ch.id }, { upsert: true, new: true });
+    await reactDone(message);
+    return replyEmbed(message, 'Level-Up Channel gesetzt', `Level-Ups werden jetzt in ${ch} gesendet.`, BOT_COLOR_GREEN);
+  }
+
+  // !setlevel
+  if (command === '!setlevel') {
+    if (!canMod(message.member)) return replyEmbed(message, 'Keine Berechtigung', 'Nur Team.', BOT_COLOR_RED);
+    const t = message.mentions.users.first();
+    const lvl = parseInt(args[1]);
+    if (!t || !lvl || lvl < 1) return replyEmbed(message, 'Level setzen', 'Benutzung: `!setlevel @User 10`', BOT_COLOR_RED);
+    const u = await getOrCreateLevel(t.id, message.guild.id);
+    u.level = lvl;
+    u.xp = 0;
+    await u.save();
+    const m = await message.guild.members.fetch(t.id).catch(() => null);
+    if (m) await handleLevelUp(m, u, message.channel);
+    await reactDone(message);
+    return replyEmbed(message, 'Level gesetzt', `${t} ist jetzt Level ${lvl}.`, BOT_COLOR_GREEN);
+  }
+
+  // !setlevelrole
+  if (command === '!setlevelrole') {
+    if (!isOwnerOrAdmin(message.member)) return replyEmbed(message, 'Keine Berechtigung', 'Nur Admins.', BOT_COLOR_RED);
+    const lvl = parseInt(args[0]);
+    const role = message.mentions.roles.first();
+    if (!lvl || !role) return replyEmbed(message, 'Level-Rolle', 'Benutzung: `!setlevelrole 5 @Rolle`', BOT_COLOR_RED);
+    await LevelRole.findOneAndUpdate({ guildId: message.guild.id, level: lvl }, { roleId: role.id }, { upsert: true, new: true });
+    await reactDone(message);
+    return replyEmbed(message, 'Level-Rolle gesetzt', `Ab Level ${lvl} bekommt man jetzt ${role}.`, BOT_COLOR_GREEN);
+  }
+
+  // !removelevelrole
+  if (command === '!removelevelrole') {
+    if (!isOwnerOrAdmin(message.member)) return replyEmbed(message, 'Keine Berechtigung', 'Nur Admins.', BOT_COLOR_RED);
+    const lvl = parseInt(args[0]);
+    if (!lvl) return replyEmbed(message, 'Level-Rolle', 'Benutzung: `!removelevelrole 5`', BOT_COLOR_RED);
+    await LevelRole.findOneAndDelete({ guildId: message.guild.id, level: lvl });
+    await reactDone(message);
+    return replyEmbed(message, 'Level-Rolle entfernt', `Für Level ${lvl} gibt es jetzt keine Rolle mehr.`, BOT_COLOR_GREEN);
+  }
+
+  // !multiplier
+  if (command === '!multiplier') {
+    if (!isOwnerOrAdmin(message.member)) return replyEmbed(message, 'Keine Berechtigung', 'Nur Admins.', BOT_COLOR_RED);
+    if (args[0]?.toLowerCase() === 'list') {
+      const all = await Multiplier.find({ guildId: message.guild.id });
+      if (!all.length) return replyEmbed(message, 'Multiplier', 'Keine Multiplier gesetzt.', BOT_COLOR_RED);
+      return replyEmbed(message, 'XP-Multiplier', all.map(m => `<@&${m.roleId}> -> ${m.multiplier}x XP`).join('\n'), BOT_COLOR_YELLOW);
+    }
+    const role = message.mentions.roles.first();
+    const amt = parseFloat(args[1]);
+    if (!role || isNaN(amt)) return replyEmbed(message, 'Multiplier', 'Benutzung: `!multiplier @Rolle 2` oder `!multiplier list`', BOT_COLOR_RED);
+    if (amt <= 1) {
+      await Multiplier.findOneAndDelete({ guildId: message.guild.id, roleId: role.id });
+      return replyEmbed(message, 'Multiplier entfernt', `Für ${role} gibt es jetzt keinen Multiplier mehr.`, BOT_COLOR_GREEN);
+    }
+    await Multiplier.findOneAndUpdate({ guildId: message.guild.id, roleId: role.id }, { multiplier: amt }, { upsert: true, new: true });
+    await reactDone(message);
+    return replyEmbed(message, 'Multiplier gesetzt', `${role} bekommt jetzt ${amt}x XP.`, BOT_COLOR_GREEN);
+  }
+
+  // !givexp
+  if (command === '!givexp') {
+    if (!isOwnerOrAdmin(message.member)) return replyEmbed(message, 'Keine Berechtigung', 'Nur Admins.', BOT_COLOR_RED);
+    const t = message.mentions.users.first();
+    const amt = parseInt(args[1]);
+    if (!t || isNaN(amt) || amt <= 0) return replyEmbed(message, 'XP geben', 'Benutzung: `!givexp @User 500`', BOT_COLOR_RED);
+    let u = await getOrCreateLevel(t.id, message.guild.id);
+    const old = u.level;
+    u.xp += amt;
+    u.totalXp += amt;
+    let up = false;
+    while (u.xp >= getNeededXp(u.level)) {
+      u.xp -= getNeededXp(u.level);
+      u.level += 1;
+      up = true;
+    }
+    await u.save();
+    if (up) {
+      const m = await message.guild.members.fetch(t.id).catch(() => null);
+      if (m) await handleLevelUp(m, u, message.channel);
+    }
+    await reactDone(message);
+    return replyEmbed(message, 'XP vergeben', `${t} hat ${amt} XP erhalten.\nJetzt: Level ${u.level} | ${u.xp} / ${getNeededXp(u.level)} XP${u.level > old ? `\nLevel-Up ${old} -> ${u.level}` : ''}`, BOT_COLOR_GREEN);
+  }
+
+  // !resetxp
+  if (command === '!resetxp') {
+    if (!isOwnerOrAdmin(message.member)) return replyEmbed(message, 'Keine Berechtigung', 'Nur Admins.', BOT_COLOR_RED);
+    const t = message.mentions.users.first();
+    if (!t) return replyEmbed(message, 'XP zurücksetzen', 'Benutzung: `!resetxp @User`', BOT_COLOR_RED);
+    await Level.findOneAndUpdate({ userId: t.id, guildId: message.guild.id }, { xp: 0, level: 1, messages: 0, voiceTime: 0, totalXp: 0 }, { upsert: true, new: true });
+    await reactDone(message);
+    return replyEmbed(message, 'XP zurückgesetzt', `${t} wurde auf Level 1 | 0 XP zurückgesetzt.`, BOT_COLOR_GREEN);
+  }
+
+  // !topvoice
+  if (command === '!topvoice') {
+    const top = await Level.find({ guildId: message.guild.id }).sort({ voiceTime: -1 }).limit(10);
+    if (!top.length) return replyEmbed(message, 'Top Voice', 'Noch keine Voice-Time.', BOT_COLOR_RED);
+    let d = '';
+    for (let i = 0; i < top.length; i++) {
+      const m = await message.guild.members.fetch(top[i].userId).catch(() => null);
+      d += `${i + 1}. ${m ? m.user.username : 'Unbekannt'} - ${formatVoice(top[i].voiceTime)}\n`;
+    }
+    await reactDone(message);
+    return replyEmbed(message, `Top Voice - ${message.guild.name}`, d, BOT_COLOR_MAIN);
+  }
+
+  // !topchat
+  if (command === '!topchat') {
+    const top = await Level.find({ guildId: message.guild.id }).sort({ messages: -1 }).limit(10);
+    if (!top.length) return replyEmbed(message, 'Top Chat', 'Noch keine Nachrichten.', BOT_COLOR_RED);
+    let d = '';
+    for (let i = 0; i < top.length; i++) {
+      const m = await message.guild.members.fetch(top[i].userId).catch(() => null);
+      d += `${i + 1}. ${m ? m.user.username : 'Unbekannt'} - ${top[i].messages} Nachrichten\n`;
+    }
+    await reactDone(message);
+    return replyEmbed(message, `Top Chat - ${message.guild.name}`, d, BOT_COLOR_GREEN);
+  }
+
+  // !daily
+  if (command === '!daily') {
+    let u = await getOrCreateLevel(message.author.id, message.guild.id);
+    const cfg = await getConfig(message.guild.id);
+    const now = new Date();
+    if (u.lastDaily && (now - u.lastDaily) < 24 * 60 * 60 * 1000) {
+      const left = 24 * 60 * 60 * 1000 - (now - u.lastDaily);
+      return replyEmbed(message, 'Daily bereits geholt', `In ${Math.floor(left / 3600000)}h ${Math.floor((left % 3600000) / 60000)}m wieder.`, BOT_COLOR_YELLOW);
+    }
+    const min = cfg?.dailyXpMin || 100;
+    const max = cfg?.dailyXpMax || 200;
+    const reward = min + Math.floor(Math.random() * (max - min + 1));
+    const coins = cfg?.dailyCoins || 50;
+    u.xp += reward;
+    u.totalXp += reward;
+    u.lastDaily = now;
+    let leveled = false;
+    while (u.xp >= getNeededXp(u.level)) {
+      u.xp -= getNeededXp(u.level);
+      u.level += 1;
+      leveled = true;
+    }
+    await u.save();
+    if (leveled) {
+      const m = await message.guild.members.fetch(message.author.id).catch(() => null);
+      if (m) await handleLevelUp(m, u, message.channel);
+    }
+    try { await Economy.findOneAndUpdate({ userId: message.author.id, guildId: message.guild.id }, { $inc: { coins } }, { upsert: true }); } catch {}
+    await reactDone(message);
+    return replyEmbed(message, 'Daily Belohnung', `Du hast ${reward} XP + ${coins} Coins erhalten.\nJetzt: Level ${u.level} | ${u.xp} / ${getNeededXp(u.level)} XP`, BOT_COLOR_GREEN);
+  }
+
+  return null;
+}
+
+// ============================================================================
+// 14. ECONOMY COMMANDS - ALLE WIE VORHER
+// ============================================================================
+
+async function handleEconomyCommands(message, command, args, prefix) {
+
+  // !balance / !coins
+  if (command === '!balance' || command === '!coins') {
+    const t = message.mentions.users.first() || message.author;
+    const eco = await Economy.findOne({ userId: t.id, guildId: message.guild.id });
+    const coins = eco?.coins || 0;
+    const bank = eco?.bank || 0;
+    await reactDone(message);
+    return replyEmbed(message, `Balance - ${t.username}`, '', BOT_COLOR_YELLOW, [
+      { name: 'Coins', value: formatNumber(coins), inline: true },
+      { name: 'Bank', value: formatNumber(bank), inline: true },
+      { name: 'Gesamt', value: formatNumber(coins + bank), inline: true }
+    ]);
+  }
+
+  // !pay
+  if (command === '!pay') {
+    const t = message.mentions.users.first();
+    const amt = parseInt(args[1]);
+    if (!t || isNaN(amt) || amt <= 0) return replyEmbed(message, 'Pay', 'Benutzung: `!pay @User 100`', BOT_COLOR_RED);
+    if (t.id === message.author.id) return replyEmbed(message, 'Pay', 'Du kannst dir selbst keine Coins schicken.', BOT_COLOR_RED);
+    if (t.bot) return replyEmbed(message, 'Pay', 'Du kannst Bots keine Coins schicken.', BOT_COLOR_RED);
+    const sender = await Economy.findOne({ userId: message.author.id, guildId: message.guild.id });
+    if (!sender || sender.coins < amt) return replyEmbed(message, 'Nicht genug Coins', `Du hast nur ${sender?.coins || 0} Coins.`, BOT_COLOR_RED);
+    await Economy.findOneAndUpdate({ userId: message.author.id, guildId: message.guild.id }, { $inc: { coins: -amt } }, { upsert: true });
+    await Economy.findOneAndUpdate({ userId: t.id, guildId: message.guild.id }, { $inc: { coins: amt } }, { upsert: true });
+    await reactDone(message);
+    return replyEmbed(message, 'Coins gesendet', `Du hast ${amt} Coins an ${t} gesendet.`, BOT_COLOR_GREEN);
+  }
+
+  // !work
+  if (command === '!work') {
+    const jobs = [
+      'Du hast als Bauarbeiter gearbeitet',
+      'Du hast als Koch gearbeitet',
+      'Du hast als Programmierer gearbeitet',
+      'Du hast als Fahrer gearbeitet',
+      'Du hast als Lehrer gearbeitet',
+      'Du hast als Streamer gearbeitet',
+      'Du hast als Gärtner gearbeitet',
+      'Du hast als Polizist gearbeitet'
+    ];
+    const job = jobs[Math.floor(Math.random() * jobs.length)];
+    const reward = 50 + Math.floor(Math.random() * 150);
+    await Economy.findOneAndUpdate({ userId: message.author.id, guildId: message.guild.id }, { $inc: { coins: reward } }, { upsert: true });
+    await reactDone(message);
+    return replyEmbed(message, 'Arbeiten', `${job} und ${reward} Coins verdient.`, BOT_COLOR_GREEN);
+  }
+
+  // !deposit / !dep
+  if (command === '!deposit' || command === '!dep') {
+    const amt = parseInt(args[0]);
+    if (isNaN(amt) || amt <= 0) return replyEmbed(message, 'Einzahlen', 'Benutzung: `!deposit 100`', BOT_COLOR_RED);
+    const eco = await Economy.findOne({ userId: message.author.id, guildId: message.guild.id });
+    if (!eco || eco.coins < amt) return replyEmbed(message, 'Nicht genug Coins', `Du hast nur ${eco?.coins || 0} Coins.`, BOT_COLOR_RED);
+    await Economy.findOneAndUpdate({ userId: message.author.id, guildId: message.guild.id }, { $inc: { coins: -amt, bank: amt } });
+    await reactDone(message);
+    return replyEmbed(message, 'Eingezahlt', `${amt} Coins wurden in die Bank eingezahlt.`, BOT_COLOR_GREEN);
+  }
+
+  // !withdraw / !with
+  if (command === '!withdraw' || command === '!with') {
+    const amt = parseInt(args[0]);
+    if (isNaN(amt) || amt <= 0) return replyEmbed(message, 'Abheben', 'Benutzung: `!withdraw 100`', BOT_COLOR_RED);
+    const eco = await Economy.findOne({ userId: message.author.id, guildId: message.guild.id });
+    if (!eco || eco.bank < amt) return replyEmbed(message, 'Nicht genug in der Bank', `Du hast nur ${eco?.bank || 0} Coins in der Bank.`, BOT_COLOR_RED);
+    await Economy.findOneAndUpdate({ userId: message.author.id, guildId: message.guild.id }, { $inc: { coins: amt, bank: -amt } });
+    await reactDone(message);
+    return replyEmbed(message, 'Abgehoben', `${amt} Coins wurden aus der Bank abgehoben.`, BOT_COLOR_GREEN);
+  }
+
+  // !rich / !leaderboard-coins
+  if (command === '!rich' || command === '!topcoins') {
+    const top = await Economy.find({ guildId: message.guild.id }).sort({ coins: -1 }).limit(10);
+    if (!top.length) return replyEmbed(message, 'Reichste User', 'Noch keiner hat Coins.', BOT_COLOR_RED);
+    let d = '';
+    for (let i = 0; i < top.length; i++) {
+      const m = await message.guild.members.fetch(top[i].userId).catch(() => null);
+      d += `${i + 1}. ${m ? m.user.username : 'Unbekannt'} - ${formatNumber(top[i].coins + top[i].bank)} Coins (Bank: ${formatNumber(top[i].bank)})\n`;
+    }
+    await reactDone(message);
+    return replyEmbed(message, `Reichste User - ${message.guild.name}`, d, BOT_COLOR_YELLOW);
+  }
+
+  // !givecoins - Admin
+  if (command === '!givecoins') {
+    if (!isOwnerOrAdmin(message.member)) return replyEmbed(message, 'Keine Berechtigung', 'Nur Admins.', BOT_COLOR_RED);
+    const t = message.mentions.users.first();
+    const amt = parseInt(args[1]);
+    if (!t || isNaN(amt) || amt <= 0) return replyEmbed(message, 'Coins geben', 'Benutzung: `!givecoins @User 500`', BOT_COLOR_RED);
+    await Economy.findOneAndUpdate({ userId: t.id, guildId: message.guild.id }, { $inc: { coins: amt } }, { upsert: true });
+    await reactDone(message);
+    return replyEmbed(message, 'Coins vergeben', `${t} hat ${amt} Coins erhalten.`, BOT_COLOR_GREEN);
+  }
+
+  // !removecoins - Admin
+  if (command === '!removecoins') {
+    if (!isOwnerOrAdmin(message.member)) return replyEmbed(message, 'Keine Berechtigung', 'Nur Admins.', BOT_COLOR_RED);
+    const t = message.mentions.users.first();
+    const amt = parseInt(args[1]);
+    if (!t || isNaN(amt) || amt <= 0) return replyEmbed(message, 'Coins entfernen', 'Benutzung: `!removecoins @User 500`', BOT_COLOR_RED);
+    await Economy.findOneAndUpdate({ userId: t.id, guildId: message.guild.id }, { $inc: { coins: -amt } }, { upsert: true });
+    await reactDone(message);
+    return replyEmbed(message, 'Coins entfernt', `${t} wurden ${amt} Coins entfernt.`, BOT_COLOR_GREEN);
+  }
+
+  return null;
+}
+
+// ============================================================================
+// 15. FUN COMMANDS - ALLE WIE VORHER
+// ============================================================================
+
+async function handleFunCommands(message, command, args, prefix) {
+
+  // !8ball
+  if (command === '!8ball') {
+    const frage = args.join(' ');
+    if (!frage) return replyEmbed(message, '8Ball', 'Benutzung: `!8ball Werde ich reich?`', BOT_COLOR_RED);
+    const antworten = [
+      'Ja, auf jeden Fall.',
+      'Nein, leider nicht.',
+      'Vielleicht.',
+      'Sehr wahrscheinlich.',
+      'Frag mich später nochmal.',
+      'Auf keinen Fall.',
+      'Ja, aber nicht heute.',
+      'Das sieht gut aus.',
+      'Eher nicht.',
+      'Absolut ja.',
+      'Ich glaube nicht.',
+      'Die Sterne sagen ja.',
+      'Hmm, schwierig.',
+      'Ja, wenn du dich anstrengst.',
+      'Nein, vergiss es.',
+      'Klar doch.',
+      'Wahrscheinlich nicht.',
+      'Ja, 100%.',
+      'Nein, 0%.',
+      'Vielleicht morgen.'
+    ];
+    const ant = antworten[Math.floor(Math.random() * antworten.length)];
+    await reactDone(message);
+    return replyEmbed(message, 'Magic 8Ball', '', BOT_COLOR_MAIN, [
+      { name: 'Frage', value: frage, inline: false },
+      { name: 'Antwort', value: ant, inline: false },
+      { name: 'Gefragt von', value: message.author.tag, inline: true }
+    ]);
+  }
+
+  // !poll
+  if (command === '!poll') {
+    const text = args.join(' ');
+    if (!text) return replyEmbed(message, 'Umfrage', 'Benutzung: `!poll Soll der Bot bleiben?`', BOT_COLOR_RED);
+    await reactDone(message);
+    const r = await message.channel.send({ embeds: [new EmbedBuilder().setTitle('Umfrage').setDescription(text).setColor(BOT_COLOR_MAIN).addFields({ name: 'Erstellt von', value: message.author.tag, inline: true }).setFooter({ text: 'Abstimmen mit ✅ oder ❌' }).setTimestamp()] });
+    await r.react('✅').catch(() => {});
+    await r.react('❌').catch(() => {});
+    return r;
+  }
+
+  // !suggest
+  if (command === '!suggest') {
+    const text = args.join(' ');
+    if (!text) return replyEmbed(message, 'Vorschlag', 'Benutzung: `!suggest Dein Vorschlag`', BOT_COLOR_RED);
+    await reactDone(message);
+    const r = await message.channel.send({ embeds: [new EmbedBuilder().setTitle('Neuer Vorschlag').setDescription(text).setColor(BOT_COLOR_YELLOW).addFields({ name: 'Von', value: `${message.author} - \`${message.author.tag}\``, inline: true }).setFooter({ text: 'Abstimmen mit ✅ oder ❌' }).setTimestamp()] });
+    await r.react('✅').catch(() => {});
+    await r.react('❌').catch(() => {});
+    return r;
+  }
+
+  // !giveaway
+  if (command === '!giveaway') {
+    if (!message.member.permissions.has(PermissionsBitField.Flags.ManageMessages) && !isOwner(message.author.id)) return replyEmbed(message, 'Keine Berechtigung', 'Du benötigst Nachrichten verwalten.', BOT_COLOR_RED);
+    const timeArg = args[0];
+    const prize = args.slice(1).join(' ');
+    if (!timeArg || !prize) return replyEmbed(message, 'Giveaway', 'Benutzung: `!giveaway 10m Nitro`', BOT_COLOR_RED);
+    const ms = parseDuration(timeArg);
+    if (!ms) return replyEmbed(message, 'Giveaway', 'Benutzung: 10s, 10m, 1h, 1d', BOT_COLOR_RED);
+    await reactDone(message);
+    const msg = await message.channel.send({ embeds: [new EmbedBuilder().setTitle('Giveaway').setDescription(`Preis: ${prize}\n\nKlicke unten auf den Button um teilzunehmen.\nEndet in ${timeArg}`).setColor(BOT_COLOR_YELLOW).addFields({ name: 'Erstellt von', value: message.author.tag, inline: true }).setTimestamp()] });
+    const gw = await Giveaway.create({ guildId: message.guild.id, channelId: message.channel.id, messageId: msg.id, prize, endsAt: new Date(Date.now() + ms), createdBy: message.author.tag });
+    const row = new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`giveaway_${gw._id}`).setLabel('Teilnehmen').setStyle(ButtonStyle.Success));
+    await msg.edit({ components: [row] });
+    setTimeout(async () => {
+      const fresh = await Giveaway.findById(gw._id);
+      await Giveaway.findByIdAndUpdate(gw._id, { ended: true });
+      let win = 'Niemand hat teilgenommen.';
+      if (fresh?.participants?.length) {
+        const wid = fresh.participants[Math.floor(Math.random() * fresh.participants.length)];
+        win = `<@${wid}> hat ${prize} gewonnen.`;
+      }
+      message.channel.send({ embeds: [new EmbedBuilder().setTitle('Giveaway beendet').setDescription(`Giveaway ${prize} ist vorbei.\n\nGewinner: ${win}`).setColor(BOT_COLOR_YELLOW).setTimestamp()] }).catch(() => {});
+    }, ms);
+    return msg;
+  }
+
+  // !remember / !remind / !reminder
+  if (command === '!remember' || command === '!remind' || command === '!reminder') {
+    const ta = args[0];
+    const txt = args.slice(1).join(' ');
+    if (!ta || !txt) return replyEmbed(message, 'Reminder', 'Benutzung: `!remember 10m Hausaufgaben`', BOT_COLOR_RED);
+    const ms = parseDuration(ta);
+    if (!ms) return replyEmbed(message, 'Reminder', 'Benutzung: 10s, 10m, 1h, 1d', BOT_COLOR_RED);
+    await Reminder.create({ guildId: message.guild.id, userId: message.author.id, channelId: message.channel.id, text: txt, remindAt: new Date(Date.now() + ms) });
+    await reactDone(message);
+    return replyEmbed(message, 'Reminder gesetzt', `Ich erinnere dich in ${ta}.\nReminder: ${txt}`, BOT_COLOR_GREEN);
+  }
+
+  // !coinflip / !cf
+  if (command === '!coinflip' || command === '!cf') {
+    const bet = parseInt(args[0]);
+    const choice = (args[1] || '').toLowerCase();
+    const result = Math.random() < 0.5 ? 'kopf' : 'zahl';
+    if (isNaN(bet) || !choice || !['kopf', 'zahl'].includes(choice)) {
+      await reactDone(message);
+      return replyEmbed(message, 'Coinflip', `Es ist **${result}** geworden.\n\nMit Einsatz: \`!coinflip 100 kopf\``, BOT_COLOR_MAIN);
+    }
+    const eco = await Economy.findOne({ userId: message.author.id, guildId: message.guild.id });
+    if (!eco || eco.coins < bet) return replyEmbed(message, 'Nicht genug Coins', `Du hast nur ${eco?.coins || 0} Coins.`, BOT_COLOR_RED);
+    if (choice === result) {
+      await Economy.findOneAndUpdate({ userId: message.author.id, guildId: message.guild.id }, { $inc: { coins: bet } });
+      await reactDone(message);
+      return replyEmbed(message, 'Coinflip gewonnen', `Es ist **${result}** geworden. Du hast ${bet} Coins gewonnen.`, BOT_COLOR_GREEN);
+    } else {
+      await Economy.findOneAndUpdate({ userId: message.author.id, guildId: message.guild.id }, { $inc: { coins: -bet } });
+      await reactDone(message);
+      return replyEmbed(message, 'Coinflip verloren', `Es ist **${result}** geworden. Du hast ${bet} Coins verloren.`, BOT_COLOR_RED);
+    }
+  }
+
+  // !dice / !würfel
+  if (command === '!dice' || command === '!wuerfel' || command === '!würfel') {
+    const roll = 1 + Math.floor(Math.random() * 6);
+    await reactDone(message);
+    return replyEmbed(message, 'Würfel', `Du hast eine **${roll}** gewürfelt.`, BOT_COLOR_MAIN);
+  }
+
+  // !meme - Text Meme Auswahl
+  if (command === '!meme') {
+    const memes = [
+      'Wenn du sagst du gehst nur 5 Minuten zocken und es ist 3 Uhr nachts.',
+      'Wenn der Lehrer sagt das wird nicht in der Klausur drankommen und es kommt dran.',
+      'Wenn du dein Handy suchst während du es in der Hand hältst.',
+      'Wenn du Montag sagst neue Woche, neues Ich und Dienstag schon wieder aufgibst.',
+      'Wenn du im Unterricht aufgerufen wirst und keine Ahnung hast.',
+      'Wenn Mama sagt räum dein Zimmer auf und du schiebst alles unters Bett.',
+      'Wenn du denkst du bist leise nach Hause gekommen und Mama steht schon da.',
+      'Wenn das WLAN genau dann abkackt wenn du am gewinnen bist.'
+    ];
+    const m = memes[Math.floor(Math.random() * memes.length)];
+    await reactDone(message);
+    return replyEmbed(message, 'Meme', m, BOT_COLOR_MAIN);
+  }
+
+  // !joke / !witz
+  if (command === '!joke' || command === '!witz') {
+    const jokes = [
+      'Was sagt ein Informatiker wenn er duschen geht? Er geht rein, raus, rein, raus - bis er sauber ist.',
+      'Warum mögen Skelette keine Partys? Weil sie keinen Körper zum Tanzen haben.',
+      'Was ist grün und rennt durch den Wald? Ein Rudel Gurken.',
+      'Treffen sich zwei Magnete. Sagt der eine: Ich find dich anziehend.',
+      'Warum können Geister so gut lügen? Weil man sie nicht durchschauen kann.',
+      'Was macht ein Clown im Büro? Er faxen.',
+      'Warum ist der Matheunterricht so traurig? Weil er so viele Probleme hat.',
+      'Was sagt die 0 zur 8? Schicker Gürtel.'
+    ];
+    const j = jokes[Math.floor(Math.random() * jokes.length)];
+    await reactDone(message);
+    return replyEmbed(message, 'Witz', j, BOT_COLOR_MAIN);
+  }
+
+  // !ship
+  if (command === '!ship') {
+    const a = message.mentions.users.first();
+    const b = message.mentions.users.at(1) || message.author;
+    if (!a) return replyEmbed(message, 'Ship', 'Benutzung: `!ship @User1 @User2`', BOT_COLOR_RED);
+    const perc = Math.floor(Math.random() * 101);
+    const bar = '❤️'.repeat(Math.floor(perc / 20)) + '🖤'.repeat(5 - Math.floor(perc / 20));
+    await reactDone(message);
+    return replyEmbed(message, 'Ship', `${a} ❤️ ${b}\n\n${bar} ${perc}%\n\n${perc > 80 ? 'Traumpaar!' : perc > 50 ? 'Könnte was werden.' : perc > 20 ? 'Eher Freunde.' : 'Lieber nicht.'}`, BOT_COLOR_PINK);
+  }
+
+  // !love
+  if (command === '!love') {
+    const t = message.mentions.users.first() || message.author;
+    const perc = Math.floor(Math.random() * 101);
+    await reactDone(message);
+    return replyEmbed(message, 'Love', `Deine Liebe zu ${t} beträgt ${perc}%.`, BOT_COLOR_PINK);
+  }
+
+  return null;
+}
+
+// ============================================================================
+// 16. USER COMMANDS - ALLE WIE VORHER
+// ============================================================================
+
+async function handleUserCommands(message, command, args, prefix) {
+
+  // !avatar
+  if (command === '!avatar') {
+    const t = message.mentions.users.first() || message.author;
+    const url = t.displayAvatarURL({ size: 1024, extension: 'png', forceStatic: false });
+    await reactDone(message);
+    return replyEmbed(message, `Avatar von ${t.username}`, '', BOT_COLOR_MAIN, [
+      { name: 'User', value: `${t} - \`${t.tag}\``, inline: true },
+      { name: 'ID', value: `\`${t.id}\``, inline: true },
+      { name: 'Link', value: `[Avatar öffnen](${url})`, inline: false }
+    ]);
+  }
+
+  // !banner
+  if (command === '!banner') {
+    const t = message.mentions.users.first() || message.author;
+    const f = await client.users.fetch(t.id, { force: true }).catch(() => t);
+    const url = f.bannerURL({ size: 1024, extension: 'png' });
+    if (!url) return replyEmbed(message, 'Banner', `${t.username} hat kein Banner gesetzt.`, BOT_COLOR_RED);
+    await reactDone(message);
+    return message.reply({ embeds: [new EmbedBuilder().setTitle(`Banner von ${t.username}`).setColor(BOT_COLOR_MAIN).setImage(url).setTimestamp()] });
+  }
+
+  // !userinfo / !user
+  if (command === '!userinfo' || command === '!user') {
+    const t = message.mentions.users.first() || message.author;
+    const m = message.guild.members.cache.get(t.id) || await message.guild.members.fetch(t.id).catch(() => null);
+    const lvl = await Level.findOne({ userId: t.id, guildId: message.guild.id });
+    const eco = await Economy.findOne({ userId: t.id, guildId: message.guild.id });
+    await reactDone(message);
+    return replyEmbed(message, `Userinfo - ${t.username}`, `Alle Infos zu ${t}`, BOT_COLOR_MAIN, [
+      { name: 'ID', value: `\`${t.id}\``, inline: true },
+      { name: 'Account erstellt', value: `<t:${Math.floor(t.createdTimestamp / 1000)}:D>`, inline: true },
+      { name: 'Server beigetreten', value: m?.joinedTimestamp ? `<t:${Math.floor(m.joinedTimestamp / 1000)}:D>` : 'Unbekannt', inline: true },
+      { name: 'Rollen', value: m ? m.roles.cache.filter(r => r.id !== message.guild.id).map(r => `${r}`).join(' ') || 'Keine' : 'Unbekannt', inline: false },
+      { name: 'Level', value: lvl ? `Level ${lvl.level} | ${lvl.xp} XP` : 'Noch kein Level', inline: true },
+      { name: 'Nachrichten', value: `${lvl?.messages || 0}`, inline: true },
+      { name: 'Voice-Time', value: formatVoice(lvl?.voiceTime || 0), inline: true },
+      { name: 'Coins', value: formatNumber(eco?.coins || 0), inline: true }
+    ]);
+  }
+
+  // !afk
+  if (command === '!afk') {
+    const reason = args.join(' ') || 'Bin kurz weg';
+    await AFK.findOneAndUpdate({ guildId: message.guild.id, userId: message.author.id }, { reason }, { upsert: true, new: true });
+    await reactDone(message);
+    return replyEmbed(message, 'AFK gesetzt', `Du bist jetzt AFK.\nGrund: ${reason}`, BOT_COLOR_YELLOW);
+  }
+
+  // !id - per DM, Nachricht wird gelöscht
+  if (command === '!id') {
+    await message.delete().catch(() => {});
+    const target = message.mentions.users.first() || message.author;
+    try {
+      await message.author.send(`ID zum Kopieren:\n\`${target.id}\``);
+    } catch {
+      const m = await message.channel.send(`${message.author}, mach deine DMs an, dann schicke ich dir die ID privat.`);
+      setTimeout(() => m.delete().catch(() => {}), 5000);
+    }
+    return true;
+  }
+
+  // !owner
+  if (command === '!owner') {
+    await reactDone(message);
+    return replyEmbed(message, 'Ersteller von Beni Bot', 'Elyias', BOT_COLOR_YELLOW, [
+      { name: 'Name', value: 'Elyias', inline: true },
+      { name: 'Rolle', value: 'Founder & Developer', inline: true }
+    ]);
+  }
+
+  // !hallo
+  if (command === '!hallo') {
+    await reactDone(message);
+    return replyEmbed(message, 'Hallo', 'Wie geht es dir?', BOT_COLOR_GREEN);
+  }
+
+  // !distanze / !distanz
+  if (command === '!distanze' || command === '!distanz') {
+    await reactDone(message);
+    return replyEmbed(message, 'Distanzierung', `Wir ${message.guild.name} distanzieren uns von der gesagten Aussage und unterstützen sie nicht.`, BOT_COLOR_RED);
+  }
+
+  // !history - begrenzt auf 5 Channels
+  if (command === '!history') {
+    const t = message.mentions.users.first() || message.author;
+    const loading = await message.reply({ embeds: [new EmbedBuilder().setTitle('Suche...').setDescription(`Suche die letzten 20 Nachrichten von ${t}...`).setColor(BOT_COLOR_YELLOW).setTimestamp()] });
+    try {
+      let all = [];
+      const tcs = [...message.guild.channels.cache.filter(c => c.isTextBased() && c.viewable).values()].slice(0, 5);
+      for (const ch of tcs) {
+        try {
+          const f = await ch.messages.fetch({ limit: 50 }).catch(() => null);
+          if (!f) continue;
+          all.push(...[...f.values()].filter(m => m.author.id === t.id));
+        } catch {}
+      }
+      all.sort((a, b) => b.createdTimestamp - a.createdTimestamp);
+      const last20 = all.slice(0, 20);
+      if (!last20.length) return loading.edit({ embeds: [new EmbedBuilder().setTitle('Nichts gefunden').setDescription(`Keine Nachrichten von ${t} gefunden.`).setColor(BOT_COLOR_RED).setTimestamp()] });
+      const list = last20.map((m, i) => `${i + 1}. ${m.channel} • <t:${Math.floor(m.createdTimestamp / 1000)}:R>\n> ${(m.content || 'Bild / Datei').slice(0, 80).replace(/\n/g, ' ')}\n> [Zur Nachricht](${m.url})`).join('\n\n');
+      return loading.edit({ embeds: [new EmbedBuilder().setTitle(`History von ${t.username}`).setDescription(list.slice(0, 4000)).setColor(BOT_COLOR_MAIN).setThumbnail(t.displayAvatarURL()).setTimestamp()] });
+    } catch {
+      return loading.edit({ embeds: [new EmbedBuilder().setTitle('Fehler').setDescription('Fehler beim Suchen.').setColor(BOT_COLOR_RED).setTimestamp()] });
+    }
+  }
+
+  // !report
+  if (command === '!report') {
+    const t = message.mentions.members.first() || message.mentions.users.first();
+    if (!t) return replyEmbed(message, 'Report', 'Benutzung: `!report @User Grund`', BOT_COLOR_RED);
+    const reason = args.slice(1).join(' ') || 'Kein Grund angegeben';
+    const ids = await getReportChannels(message.guild.id);
+    if (!ids.length) return replyEmbed(message, 'Report', 'Kein Report-Channel gesetzt. Admin: `!addchannelreport #channel`', BOT_COLOR_RED);
+    for (const cid of ids) {
+      const ch = message.guild.channels.cache.get(cid) || await message.guild.channels.fetch(cid).catch(() => null);
+      if (ch) await ch.send({ embeds: [new EmbedBuilder().setTitle('Neuer Report').setColor(BOT_COLOR_RED).addFields({ name: 'Gemeldeter User', value: `${t} - \`${t.user?.tag || t.tag || t.id}\``, inline: true }, { name: 'Gemeldet von', value: `${message.author} - \`${message.author.tag}\``, inline: true }, { name: 'Channel', value: `${message.channel}`, inline: true }, { name: 'Grund', value: reason.slice(0, 1000), inline: false }, { name: 'Link', value: `[Zur Nachricht](${message.url})`, inline: false }).setTimestamp()] }).catch(() => {});
+    }
+    await reactDone(message);
+    return replyEmbed(message, 'Report gesendet', `Report gegen ${t} wurde gesendet.`, BOT_COLOR_GREEN);
+  }
+
+  // !serverinfo / !server
+  if (command === '!serverinfo' || command === '!server') {
+    const g = message.guild;
+    await reactDone(message);
+    return replyEmbed(message, `Serverinfo - ${g.name}`, 'Alle Infos zu diesem Server', BOT_COLOR_MAIN, [
+      { name: 'ID', value: `\`${g.id}\``, inline: true },
+      { name: 'Owner', value: `<@${g.ownerId}>`, inline: true },
+      { name: 'Member', value: `${g.memberCount}`, inline: true },
+      { name: 'Erstellt', value: `<t:${Math.floor(g.createdTimestamp / 1000)}:D>`, inline: true },
+      { name: 'Channels', value: `${g.channels.cache.size}`, inline: true },
+      { name: 'Rollen', value: `${g.roles.cache.size}`, inline: true },
+      { name: 'Prefix', value: `\`${prefix}\``, inline: true }
+    ]);
+  }
+
+  // !ping
+  if (command === '!ping') {
+    await reactDone(message);
+    return replyEmbed(message, 'Pong', `Ping: ${client.ws.ping}ms`, BOT_COLOR_GREEN);
+  }
+
+  // !uptime
+  if (command === '!uptime') {
+    const up = process.uptime();
+    const h = Math.floor(up / 3600);
+    const m = Math.floor((up % 3600) / 60);
+    const s = Math.floor(up % 60);
+    await reactDone(message);
+    return replyEmbed(message, 'Uptime', `Bot läuft seit ${h}h ${m}m ${s}s`, BOT_COLOR_GREEN);
+  }
+
+  // !stats
+  if (command === '!stats') {
+    let tu = 0;
+    client.guilds.cache.forEach(g => tu += g.memberCount || 0);
+    await reactDone(message);
+    return replyEmbed(message, 'Bot Stats', '', BOT_COLOR_GREEN, [
+      { name: 'Server', value: `${client.guilds.cache.size}`, inline: true },
+      { name: 'User Total', value: `${tu}`, inline: true },
+      { name: 'Ping', value: `${client.ws.ping}ms`, inline: true }
+    ]);
+  }
+
+  // !rules
+  if (command === '!rules') {
+    await reactDone(message);
+    return replyEmbed(message, `Regeln - ${message.guild.name}`, 'Bitte halte dich an diese Regeln:', BOT_COLOR_RED, [
+      { name: '1. Respekt', value: 'Beleidige niemanden, bleib freundlich.', inline: false },
+      { name: '2. Kein Spam', value: 'Kein Spam, keine Werbung ohne Erlaubnis.', inline: false },
+      { name: '3. Kein NSFW', value: 'Keine NSFW-Inhalte.', inline: false },
+      { name: '4. Mod-Team', value: 'Anweisungen vom Mod-Team befolgen.', inline: false }
+    ]);
+  }
+
+  // !invite
+  if (command === '!invite') {
+    await reactDone(message);
+    const row = new ActionRowBuilder().addComponents(new ButtonBuilder().setLabel('Bot einladen').setStyle(ButtonStyle.Link).setURL('https://discord.com/oauth2/authorize?client_id=1568252045574668298&permissions=8&scope=bot%20applications.commands'), new ButtonBuilder().setLabel('Support Server').setStyle(ButtonStyle.Link).setURL('https://discord.gg/7gqzytC3SH'));
+    return message.channel.send({ embeds: [new EmbedBuilder().setTitle('Beni Bot einladen').setDescription('Lade Beni Bot auf deinen eigenen Server ein.').setColor(BOT_COLOR_MAIN).setTimestamp()], components: [row] });
+  }
+
+  // !dashboard / !dash / !website / !web
+  if (command === '!dashboard' || command === '!dash' || command === '!website' || command === '!web') {
+    await reactDone(message);
+    const row = new ActionRowBuilder().addComponents(new ButtonBuilder().setLabel('Dashboard öffnen').setStyle(ButtonStyle.Link).setURL('https://beni-bot-dashboard.netlify.app/'));
+    return message.channel.send({ embeds: [new EmbedBuilder().setTitle('Beni Bot - Dashboard').setDescription('Hier kannst du alles rund um Beni Bot sehen.\n\nLink: https://beni-bot-dashboard.netlify.app/').setColor(BOT_COLOR_MAIN).setTimestamp()], components: [row] });
+  }
+
+  // !partnership
+  if (command === '!partnership') {
+    let link = args[0];
+    if (!link) return replyEmbed(message, 'Partnerschaft', 'Benutzung: `!partnership https://discord.gg/deinserver`', BOT_COLOR_RED);
+    let code = link.replace('https://discord.gg/', '').replace('http://discord.gg/', '').replace('discord.gg/', '').replace('https://discord.com/invite/', '').split('/')[0].split('?')[0];
+    let inv = null;
+    try { inv = await client.fetchInvite(code); } catch {}
+    const gn = inv?.guild?.name || message.guild.name;
+    const mc = inv?.approximate_member_count || message.guild.memberCount;
+    await reactDone(message);
+    return message.channel.send({ embeds: [new EmbedBuilder().setTitle(`Partnerschaft - ${gn}`).setDescription(`Neue Partnerschaft mit ${gn}\n\nMember: ${mc}\n\nEinladung: ${link}`).setColor(BOT_COLOR_PINK).setThumbnail(inv?.guild?.iconURL({ size: 512 }) || message.guild.iconURL({ size: 512 }) || client.user.displayAvatarURL()).setTimestamp()] });
+  }
+
+  // !help - wird in Teil 3 vervollständigt, hier Basis
+  if (command === '!help') {
+    await reactDone(message);
+    return replyEmbed(message, 'Beni Bot - Commands', 'Alle Commands funktionieren als Slash `/` und als Prefix `!`.\n\n**Admin:** /admin panel, ban, kick, mute, unmute, unban, warn, clear + !admin gleich\n**Moderation:** !ban, !kick, !mute, !unmute, !tempban, !unban, !warn, !warnings, !unwarn, !clear, !slowmode, !nick, !blacklist, !free\n**Ticket:** !ticket, !ticketsetup, !ticketkategorie, !close, !claim, !add, !remove, !tickets\n**Level:** !rank, !leaderboard, !leveldashboard, !levelups, !setlevel, !setlevelrole, !multiplier, !givexp, !resetxp, !topvoice, !topchat, !daily\n**Economy:** !balance, !pay, !work, !deposit, !withdraw, !rich, !givecoins, !removecoins, !coinflip, !dice\n**Fun:** !8ball, !poll, !suggest, !giveaway, !remember, !meme, !joke, !ship, !love\n**User:** !avatar, !banner, !userinfo, !afk, !id, !owner, !hallo, !distanze, !history, !report\n**Channel:** !sag, !sayembed, !sendmessage, !dm, !lock, !unlock, !lockall, !unlockall\n**Setup / Info:** !setprefix, !enablewm, !disablewm, !editwm, !messagelog, !joinrole, !help, !ping, !serverinfo, !stats, !uptime, !rules, !invite, !dashboard, !partnership, !bewerbungstext, !application, !mod', BOT_COLOR_MAIN);
+  }
+
+  return null;
+}
+
+// ============================================================================
+// ENDE TEIL 2 - WEITER MIT TEIL 3
+// Teil 3: Setup + Welcome + Channel + Logger + Voice XP + messageCreate + interactionCreate + Login
+// ============================================================================
