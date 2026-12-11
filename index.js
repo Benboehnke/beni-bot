@@ -218,3 +218,210 @@ client.on('messageCreate', async (message)=>{
 const TOKEN=(process.env.DISCORD_TOKEN||process.env.TOKEN||'').trim();
 if(!TOKEN) console.log('Token fehlt: DISCORD_TOKEN in Render setzen');
 else client.login(TOKEN).then(()=>console.log('Login-Anfrage geschickt')).catch(e=>console.log('Login Fehler:',e.message));
+
+
+// ==================== TEIL 2 - TICKET + MOD + ECONOMY ====================
+// HINWEIS: Diese Blöcke kommen in den messageCreate Handler von Teil 1,
+// direkt vor dem Kommentar "// Hier kommen deine restlichen alten Commands rein"
+// Oder als eigene Datei, wenn du aufgeteilt arbeiten willst.
+
+const economySchema = new mongoose.Schema({ userId:String, guildId:String, coins:{type:Number,default:0}, bank:{type:Number,default:0} });
+const Economy = mongoose.models.Economy || mongoose.model('Economy', economySchema);
+const warnSchema = new mongoose.Schema({ guildId:String, userId:String, userTag:String, reason:String, warnedBy:String, warnedByTag:String, createdAt:{type:Date,default:Date.now} });
+const Warn = mongoose.models.Warn || mongoose.model('Warn', warnSchema);
+const logSchema = new mongoose.Schema({ guildId:String, channelId:String, enabled:{type:Boolean,default:true} });
+const LogConfig = mongoose.models.LogConfig || mongoose.model('LogConfig', logSchema);
+
+async function getLogChannel(gid){ const c=await LogConfig.findOne({guildId:gid}).catch(()=>null); if(!c||!c.enabled) return null; return c.channelId; }
+function parseDuration(s){ if(!s) return null; const m=s.match(/^(\d+)(s|m|h|d)$/); if(!m) return null; let ms=parseInt(m[1])*1000; if(m[2]==='m') ms*=60; if(m[2]==='h') ms*=3600; if(m[2]==='d') ms*=86400; return ms; }
+function formatDuration(ms){ if(ms<60000) return `${Math.floor(ms/1000)}s`; if(ms<3600000) return `${Math.floor(ms/60000)}m`; if(ms<86400000) return `${Math.floor(ms/3600000)}h`; return `${Math.floor(ms/86400000)}d`; }
+function formatNumber(n){ return n.toLocaleString('de-DE'); }
+
+// Helper für Mod-Hierarchie - verhindert dass Mods Admins bannen/kicken
+function canModerate(modMember, targetMember){
+  if(!targetMember) return false;
+  if(targetMember.id===modMember.guild.ownerId) return false;
+  if(targetMember.roles.highest.position >= modMember.roles.highest.position) return false;
+  if(!targetMember.moderatable && !targetMember.bannable && !targetMember.kickable) return false;
+  return true;
+}
+async function getMemberFromArg(message, arg){
+  const id=arg?.replace(/[<@!>]/g,''); if(!id) return null;
+  return message.guild.members.cache.get(id) || await message.guild.members.fetch(id).catch(()=>null);
+}
+
+// ---------- TICKET - IN messageCreate EINSETZEN ----------
+async function handleTicketCommands(message, command, args, prefix){
+  // !ticketsetup
+  if(command==='!ticketsetup'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) return replyEmbed(message,'Keine Berechtigung','Nur Admins.',0xED4245);
+    const ch=message.mentions.channels.first()||message.channel;
+    const supportRole=message.mentions.roles.first();
+    const logCh=message.mentions.channels.at(1);
+    await TicketSetup.findOneAndUpdate({guildId:message.guild.id},{channelId:ch.id,supportRoleId:supportRole?.id||null,logChannelId:logCh?.id||null},{upsert:true,new:true});
+    const row=new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('ticket_create').setLabel('Ticket erstellen').setStyle(ButtonStyle.Primary));
+    const panel=await ch.send({embeds:[new EmbedBuilder().setTitle('Ticket System').setDescription('Brauchst du Hilfe?\n\nKlicke auf den Button, um ein Ticket zu erstellen.\nEin Team-Mitglied meldet sich so schnell wie möglich.').setColor(0x5865F2).setTimestamp()],components:[row]});
+    await TicketSetup.findOneAndUpdate({guildId:message.guild.id},{panelMessageId:panel.id});
+    await reactDone(message); return replyEmbed(message,'Ticket-Panel erstellt',`Panel erstellt in ${ch}.${supportRole?`\nSupport-Rolle: ${supportRole}`:''}${logCh?`\nLog-Channel: ${logCh}`:''}\n\nWichtig: \`${prefix}ticketkategorie <ID>\` setzen.`,0x57F287);
+  }
+  if(command==='!ticketkategorie'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) return replyEmbed(message,'Keine Berechtigung','Nur Admins.',0xED4245);
+    const catId=args[0]?.replace(/[<#>]/g,''); if(!catId) return replyEmbed(message,'Ticket-Kategorie','Benutzung: `!ticketkategorie <Kategorie-ID>`',0xED4245);
+    const cat=await message.guild.channels.fetch(catId).catch(()=>null); if(!cat||cat.type!==ChannelType.GuildCategory) return replyEmbed(message,'Fehler','Das ist keine Kategorie.',0xED4245);
+    await TicketSetup.findOneAndUpdate({guildId:message.guild.id},{categoryId:catId},{upsert:true,new:true});
+    await reactDone(message); return replyEmbed(message,'Ticket-Kategorie gesetzt',`Kategorie: ${cat.name}`,0x57F287);
+  }
+  if(command==='!ticket'){
+    const setup=await TicketSetup.findOne({guildId:message.guild.id}); if(!setup?.categoryId) return replyEmbed(message,'Kein Ticket-System','Ein Admin muss zuerst `!ticketkategorie <ID>` setzen.',0xED4245);
+    const ex=await Ticket.findOne({guildId:message.guild.id,userId:message.author.id,status:'open'}); if(ex) return replyEmbed(message,'Ticket vorhanden',`Du hast schon ein Ticket: <#${ex.channelId}>`,0xED4245);
+    const reason=args.join(' ')||'Über Command erstellt';
+    const ch=await message.guild.channels.create({name:`ticket-${message.author.username.toLowerCase().replace(/[^a-z0-9]/g,'-').slice(0,20)}`,type:ChannelType.GuildText,parent:setup.categoryId,permissionOverwrites:[{id:message.guild.id,deny:[PermissionsBitField.Flags.ViewChannel]},{id:message.author.id,allow:[PermissionsBitField.Flags.ViewChannel,PermissionsBitField.Flags.SendMessages,PermissionsBitField.Flags.ReadMessageHistory]},{id:message.guild.members.me.id,allow:[PermissionsBitField.Flags.ViewChannel,PermissionsBitField.Flags.SendMessages,PermissionsBitField.Flags.ManageChannels]}]}).catch(()=>null);
+    if(!ch) return replyEmbed(message,'Fehler','Ticket-Kategorie nicht gefunden.',0xED4245);
+    await Ticket.create({guildId:message.guild.id,userId:message.author.id,userTag:message.author.tag,channelId:ch.id,reason});
+    await ch.send({content:`<@${message.author.id}>`,embeds:[new EmbedBuilder().setTitle('Neues Ticket').setDescription(`Grund: ${reason}\nBitte beschreibe dein Anliegen genau.`).setColor(0x5865F2).setTimestamp()],components:[new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('ticket_close').setLabel('Schliessen').setStyle(ButtonStyle.Danger),new ButtonBuilder().setCustomId('ticket_claim').setLabel('Claimen').setStyle(ButtonStyle.Primary))]});
+    await reactDone(message); return replyEmbed(message,'Ticket erstellt',`Dein Ticket: ${ch}\nGrund: ${reason}`,0x57F287);
+  }
+  if(command==='!close'){
+    const t=await Ticket.findOne({channelId:message.channel.id,status:'open'}); if(!t) return replyEmbed(message,'Kein Ticket','Dieser Channel ist kein offenes Ticket.',0xED4245);
+    // Nur Ticket-Owner, Support oder Mod darf schliessen
+    const isOwnerTicket=t.userId===message.author.id;
+    const isMod=message.member.permissions.has(PermissionsBitField.Flags.ModerateMembers);
+    if(!isOwnerTicket&&!isMod) return replyEmbed(message,'Keine Berechtigung','Nur der Ticket-Ersteller oder das Team kann schliessen.',0xED4245);
+    await message.channel.send({embeds:[new EmbedBuilder().setTitle('Ticket wird geschlossen').setDescription(`Geschlossen von ${message.author.tag}. Channel wird in 5 Sekunden gelöscht.`).setColor(0x2B2D31).setTimestamp()]});
+    t.status='closed'; await t.save(); setTimeout(()=>message.channel.delete().catch(()=>{}),5000); return;
+  }
+  if(command==='!claim'){
+    const t=await Ticket.findOne({channelId:message.channel.id,status:'open'}); if(!t) return replyEmbed(message,'Kein Ticket','Kein offenes Ticket.',0xED4245);
+    if(t.claimedBy) return replyEmbed(message,'Bereits geclaimt',`Geclaimt von ${t.claimedByTag}`,0xFEE75C);
+    t.claimedBy=message.author.id; t.claimedByTag=message.author.tag; await t.save();
+    await reactDone(message); return replyEmbed(message,'Ticket geclaimt',`${message.author.tag} kümmert sich jetzt um dieses Ticket.`,0x57F287);
+  }
+  if(command==='!add'){
+    const t=await Ticket.findOne({channelId:message.channel.id,status:'open'}); if(!t) return replyEmbed(message,'Kein Ticket','Nur in Tickets.',0xED4245);
+    const u=message.mentions.members.first()||(args[0]?await getMemberFromArg(message,args[0]):null); if(!u) return replyEmbed(message,'Hinzufügen','Benutzung: `!add @User`',0xED4245);
+    await message.channel.permissionOverwrites.edit(u,{ViewChannel:true,SendMessages:true});
+    await reactDone(message); return replyEmbed(message,'User hinzugefügt',`${u} wurde zum Ticket hinzugefügt.`,0x57F287);
+  }
+  if(command==='!remove'){
+    const t=await Ticket.findOne({channelId:message.channel.id,status:'open'}); if(!t) return replyEmbed(message,'Kein Ticket','Nur in Tickets.',0xED4245);
+    const u=message.mentions.members.first()||(args[0]?await getMemberFromArg(message,args[0]):null); if(!u) return replyEmbed(message,'Entfernen','Benutzung: `!remove @User`',0xED4245);
+    await message.channel.permissionOverwrites.edit(u,{ViewChannel:false,SendMessages:false});
+    await reactDone(message); return replyEmbed(message,'User entfernt',`${u} wurde aus dem Ticket entfernt.`,0x57F287);
+  }
+  if(command==='!tickets'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.ModerateMembers)) return replyEmbed(message,'Keine Berechtigung','Nur Team.',0xED4245);
+    const open=await Ticket.find({guildId:message.guild.id,status:'open'});
+    if(!open.length) return replyEmbed(message,'Offene Tickets','Es gibt aktuell keine offenen Tickets.',0x57F287);
+    const list=open.map(t=>`<#${t.channelId}> - <@${t.userId}> - ${t.reason} - Geclaimt: ${t.claimedByTag||'Niemand'}`).join('\n');
+    await reactDone(message); return replyEmbed(message,`Offene Tickets - ${open.length}`,list,0x5865F2);
+  }
+  return null; // kein Ticket-Command, weiter
+}
+
+// ---------- MOD - IN messageCreate EINSETZEN ----------
+async function handleModCommands(message, command, args, prefix){
+  if(command==='!ban'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.BanMembers)) return replyEmbed(message,'Keine Berechtigung','Du benötigst Mitglieder bannen.',0xED4245);
+    let u=message.mentions.members.first()||(args[0]?await getMemberFromArg(message,args[0]):null); if(!u) return replyEmbed(message,'Bannen','Benutzung: `!ban @User Grund`',0xED4245);
+    if(!canModerate(message.member,u)) return replyEmbed(message,'Nicht möglich','Dieser User steht über dir oder kann nicht gebannt werden.',0xED4245);
+    const reason=args.slice(1).join(' ')||'Kein Grund angegeben'; if(!u.bannable) return replyEmbed(message,'Nicht möglich','Dieser User kann nicht gebannt werden.',0xED4245);
+    try{ await u.send({embeds:[new EmbedBuilder().setTitle('Gebannt').setDescription(`Server: ${message.guild.name}\nGrund: ${reason}\nVon: ${message.author.tag}`).setColor(0xED4245).setTimestamp()]}); }catch{}
+    await u.ban({reason}); await reactDone(message); return replyEmbed(message,'User gebannt',`${u.user.tag} wurde gebannt.\nGrund: ${reason}`,0x57F287);
+  }
+  if(command==='!kick'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.KickMembers)) return replyEmbed(message,'Keine Berechtigung','Du benötigst Mitglieder kicken.',0xED4245);
+    let u=message.mentions.members.first()||(args[0]?await getMemberFromArg(message,args[0]):null); if(!u) return replyEmbed(message,'Kicken','Benutzung: `!kick @User Grund`',0xED4245);
+    if(!canModerate(message.member,u)) return replyEmbed(message,'Nicht möglich','Dieser User steht über dir.',0xED4245);
+    const reason=args.slice(1).join(' ')||'Kein Grund angegeben'; await u.kick(reason); await reactDone(message); return replyEmbed(message,'User gekickt',`${u.user.tag} wurde gekickt.\nGrund: ${reason}`,0x57F287);
+  }
+  if(command==='!mute'||command==='!timeout'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.ModerateMembers)) return replyEmbed(message,'Keine Berechtigung','Du benötigst Mitglieder moderieren.',0xED4245);
+    let u=message.mentions.members.first()||(args[0]?await getMemberFromArg(message,args[0]):null); if(!u) return replyEmbed(message,'Mute','Benutzung: `!mute @User 10m Grund`',0xED4245);
+    const ms=parseDuration(args[1]); if(!ms) return replyEmbed(message,'Mute','Benutzung: `!mute @User 10m Grund`',0xED4245);
+    const reason=args.slice(2).join(' ')||'Kein Grund angegeben'; await u.timeout(ms,reason); await reactDone(message); return replyEmbed(message,'User gemutet',`${u} wurde für ${formatDuration(ms)} gemutet.\nGrund: ${reason}`,0x57F287);
+  }
+  if(command==='!unmute'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.ModerateMembers)) return replyEmbed(message,'Keine Berechtigung','Du benötigst Mitglieder moderieren.',0xED4245);
+    let t=message.mentions.members.first()||(args[0]?await getMemberFromArg(message,args[0]):null); if(!t) return replyEmbed(message,'Unmute','Benutzung: `!unmute @User`',0xED4245);
+    await t.timeout(null); await reactDone(message); return replyEmbed(message,'User entmutet',`${t} wurde entmutet.`,0x57F287);
+  }
+  if(command==='!warn'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.ModerateMembers)) return replyEmbed(message,'Keine Berechtigung','Du benötigst Mitglieder moderieren.',0xED4245);
+    let t=message.mentions.members.first()||(args[0]?await getMemberFromArg(message,args[0]):null); if(!t) return replyEmbed(message,'Warn','Benutzung: `!warn @User Grund`',0xED4245);
+    const reason=args.slice(1).join(' ')||'Kein Grund angegeben';
+    await Warn.create({guildId:message.guild.id,userId:t.id,userTag:t.user.tag,reason,warnedBy:message.author.id,warnedByTag:message.author.tag});
+    const count=await Warn.countDocuments({guildId:message.guild.id,userId:t.id});
+    await reactDone(message); return replyEmbed(message,'User verwarnt',`${t} wurde verwarnt.\nGrund: ${reason}\nWarns insgesamt: ${count}`,0xFEE75C);
+  }
+  if(command==='!warnings'){
+    const t=message.mentions.users.first()||message.author;
+    const warns=await Warn.find({guildId:message.guild.id,userId:t.id}).sort({createdAt:-1}).limit(10);
+    if(!warns.length) return replyEmbed(message,'Warns',`${t} hat 0 Warns.`,0x57F287);
+    const list=warns.map((w,i)=>`${i+1}. ${w.reason} - Von ${w.warnedByTag} - <t:${Math.floor(new Date(w.createdAt).getTime()/1000)}:D>`).join('\n');
+    await reactDone(message); return replyEmbed(message,`Warns - ${t.username}`,`${t} hat ${warns.length} Warns:\n\n${list}`,0xFEE75C);
+  }
+  if(command==='!unwarn'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.ModerateMembers)) return replyEmbed(message,'Keine Berechtigung','Du benötigst Mitglieder moderieren.',0xED4245);
+    let t=message.mentions.users.first(); if(!t&&args[0]) t=await client.users.fetch(args[0].replace(/[<@!>]/g,'')).catch(()=>null); if(!t) return replyEmbed(message,'Unwarn','Benutzung: `!unwarn @User`',0xED4245);
+    const last=await Warn.findOne({guildId:message.guild.id,userId:t.id}).sort({createdAt:-1}); if(!last) return replyEmbed(message,'Unwarn',`${t} hat keine Warns.`,0xED4245);
+    await Warn.findByIdAndDelete(last._id); await reactDone(message); return replyEmbed(message,'Warn entfernt',`Ein Warn von ${t} wurde entfernt.\nGrund war: ${last.reason}`,0x57F287);
+  }
+  if(command==='!clear'||command==='!purge'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.ManageMessages)) return replyEmbed(message,'Keine Berechtigung','Du benötigst Nachrichten verwalten.',0xED4245);
+    const amount=parseInt(args[0]); if(!amount||amount<1||amount>100) return replyEmbed(message,'Clear','Benutzung: `!clear 10`',0xED4245);
+    await message.delete().catch(()=>{}); await message.channel.bulkDelete(amount,true).catch(()=>{});
+    const r=await message.channel.send({embeds:[new EmbedBuilder().setTitle('Nachrichten gelöscht').setDescription(`${amount} Nachrichten wurden gelöscht.`).setColor(0x57F287).setTimestamp()]}); setTimeout(()=>r.delete().catch(()=>{}),5000); return r;
+  }
+  if(command==='!slowmode'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.ManageChannels)) return replyEmbed(message,'Keine Berechtigung','Du benötigst Kanäle verwalten.',0xED4245);
+    const sec=parseInt(args[0]); if(isNaN(sec)||sec<0||sec>21600) return replyEmbed(message,'Slowmode','Benutzung: `!slowmode 5` (0-21600, 0 = aus)',0xED4245);
+    await message.channel.setRateLimitPerUser(sec); await reactDone(message); return replyEmbed(message,'Slowmode gesetzt',sec===0?'Slowmode ist jetzt aus.':`Slowmode ist jetzt ${sec} Sekunden.`,0x57F287);
+  }
+  if(command==='!nick'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.ManageNicknames)) return replyEmbed(message,'Keine Berechtigung','Du benötigst Nicknames verwalten.',0xED4245);
+    let t=message.mentions.members.first()||(args[0]?await getMemberFromArg(message,args[0]):null); if(!t) return replyEmbed(message,'Nickname','Benutzung: `!nick @User NeuerName`',0xED4245);
+    const newNick=args.slice(1).join(' '); if(!newNick) return replyEmbed(message,'Nickname','Benutzung: `!nick @User NeuerName`',0xED4245);
+    try{ await t.setNickname(newNick); await reactDone(message); return replyEmbed(message,'Nickname geändert',`Nickname von ${t} ist jetzt ${newNick}.`,0x57F287); }catch{ return replyEmbed(message,'Fehler','Nickname konnte nicht geändert werden. Meine Rolle ist zu niedrig.',0xED4245); }
+  }
+  return null;
+}
+
+// ---------- ECONOMY - IN messageCreate EINSETZEN ----------
+async function handleEconomyCommands(message, command, args, prefix){
+  if(command==='!balance'||command==='!coins'){
+    const t=message.mentions.users.first()||message.author;
+    const eco=await Economy.findOne({userId:t.id,guildId:message.guild.id}); const coins=eco?.coins||0; const bank=eco?.bank||0;
+    await reactDone(message); return replyEmbed(message,`Balance - ${t.username}`,'',0xFEE75C,[{name:'Coins',value:formatNumber(coins),inline:true},{name:'Bank',value:formatNumber(bank),inline:true},{name:'Gesamt',value:formatNumber(coins+bank),inline:true}]);
+  }
+  if(command==='!pay'){
+    const t=message.mentions.users.first(); const amt=parseInt(args[1]); if(!t||isNaN(amt)||amt<=0) return replyEmbed(message,'Pay','Benutzung: `!pay @User 100`',0xED4245);
+    if(t.id===message.author.id) return replyEmbed(message,'Pay','Du kannst dir selbst keine Coins schicken.',0xED4245);
+    const sender=await Economy.findOne({userId:message.author.id,guildId:message.guild.id}); if(!sender||sender.coins<amt) return replyEmbed(message,'Nicht genug Coins',`Du hast nur ${sender?.coins||0} Coins.`,0xED4245);
+    await Economy.findOneAndUpdate({userId:message.author.id,guildId:message.guild.id},{$inc:{coins:-amt}},{upsert:true});
+    await Economy.findOneAndUpdate({userId:t.id,guildId:message.guild.id},{$inc:{coins:amt}},{upsert:true});
+    await reactDone(message); return replyEmbed(message,'Coins gesendet',`Du hast ${amt} Coins an ${t} gesendet.`,0x57F287);
+  }
+  if(command==='!work'){
+    const reward=50+Math.floor(Math.random()*150);
+    await Economy.findOneAndUpdate({userId:message.author.id,guildId:message.guild.id},{$inc:{coins:reward}},{upsert:true});
+    await reactDone(message); return replyEmbed(message,'Arbeiten',`Du hast gearbeitet und ${reward} Coins verdient.`,0x57F287);
+  }
+  if(command==='!deposit'){
+    const amt=parseInt(args[0]); if(isNaN(amt)||amt<=0) return replyEmbed(message,'Einzahlen','Benutzung: `!deposit 100`',0xED4245);
+    const eco=await Economy.findOne({userId:message.author.id,guildId:message.guild.id}); if(!eco||eco.coins<amt) return replyEmbed(message,'Nicht genug Coins',`Du hast nur ${eco?.coins||0} Coins.`,0xED4245);
+    await Economy.findOneAndUpdate({userId:message.author.id,guildId:message.guild.id},{$inc:{coins:-amt,bank:amt}});
+    await reactDone(message); return replyEmbed(message,'Eingezahlt',`${amt} Coins wurden in die Bank eingezahlt.`,0x57F287);
+  }
+  if(command==='!withdraw'){
+    const amt=parseInt(args[0]); if(isNaN(amt)||amt<=0) return replyEmbed(message,'Abheben','Benutzung: `!withdraw 100`',0xED4245);
+    const eco=await Economy.findOne({userId:message.author.id,guildId:message.guild.id}); if(!eco||eco.bank<amt) return replyEmbed(message,'Nicht genug in der Bank',`Du hast nur ${eco?.bank||0} Coins in der Bank.`,0xED4245);
+    await Economy.findOneAndUpdate({userId:message.author.id,guildId:message.guild.id},{$inc:{coins:amt,bank:-amt}});
+    await reactDone(message); return replyEmbed(message,'Abgehoben',`${amt} Coins wurden aus der Bank abgehoben.`,0x57F287);
+  }
+  return null;
+}
+
+// SO IN messageCreate EINBAUEN (nach den Befehlen aus Teil 1):
+// let done = await handleTicketCommands(message, command, args, prefix); if(done) return;
+// done = await handleModCommands(message, command, args, prefix); if(done) return;
+// done = await handleEconomyCommands(message, command, args, prefix); if(done) return;
