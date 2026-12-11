@@ -651,3 +651,302 @@ client.on('interactionCreate', async (i)=>{
     }
   }catch(e){ console.log('Interaction Fehler:',e.message); }
 });
+
+
+// ==================== TEIL 4 - REST - TEMPBAN + REMEMBER + HISTORY + LEVEL EXTRA + BLACKLIST + JOINROLE + REPORT ====================
+
+const tempbanSchema = new mongoose.Schema({ guildId:String, userId:String, unbanAt:Date, reason:String });
+const Tempban = mongoose.models.Tempban || mongoose.model('Tempban', tempbanSchema);
+const reminderSchema = new mongoose.Schema({ guildId:String, userId:String, channelId:String, text:String, remindAt:Date, done:{type:Boolean,default:false} });
+const Reminder = mongoose.models.Reminder || mongoose.model('Reminder', reminderSchema);
+const levelRoleSchema = new mongoose.Schema({ guildId:String, level:Number, roleId:String });
+const LevelRole = mongoose.models.LevelRole || mongoose.model('LevelRole', levelRoleSchema);
+const multiplierSchema = new mongoose.Schema({ guildId:String, roleId:String, multiplier:Number });
+const Multiplier = mongoose.models.Multiplier || mongoose.model('Multiplier', multiplierSchema);
+const blacklistRoleSchema = new mongoose.Schema({ guildId:String, roleId:String });
+const BlacklistRoleConfig = mongoose.models.BlacklistRoleConfig || mongoose.model('BlacklistRoleConfig', blacklistRoleSchema);
+const blacklistDataSchema = new mongoose.Schema({ guildId:String, userId:String, oldRoles:{type:[String],default:[]} });
+const BlacklistData = mongoose.models.BlacklistData || mongoose.model('BlacklistData', blacklistDataSchema);
+const joinRoleSchema = new mongoose.Schema({ guildId:{type:String,unique:true}, roleId:String, enabled:{type:Boolean,default:true} });
+const JoinRole = mongoose.models.JoinRole || mongoose.model('JoinRole', joinRoleSchema);
+const reportSchema = new mongoose.Schema({ guildId:String, channelIds:{type:[String],default:[]} });
+const ReportConfig = mongoose.models.ReportConfig || mongoose.model('ReportConfig', reportSchema);
+
+async function getReportChannels(gid){ const c=await ReportConfig.findOne({guildId:gid}).catch(()=>null); return c?.channelIds||[]; }
+async function getBlacklistRoleId(gid){ const c=await BlacklistRoleConfig.findOne({guildId:gid}).catch(()=>null); return c?.roleId||null; }
+
+// ---------- TEMPBAN + REMINDER CHECK - alle 60 Sek, überlebt Restart ----------
+setInterval(async ()=>{
+  try{
+    const now=new Date();
+    const bans=await Tempban.find({unbanAt:{$lte:now}});
+    for(const b of bans){
+      try{ const g=await client.guilds.fetch(b.guildId).catch(()=>null); if(g) await g.bans.remove(b.userId).catch(()=>{}); }catch{}
+      await Tempban.deleteOne({_id:b._id});
+    }
+    const rems=await Reminder.find({remindAt:{$lte:now},done:false});
+    for(const r of rems){
+      try{ const ch=await client.channels.fetch(r.channelId).catch(()=>null); if(ch) await ch.send({content:`<@${r.userId}>`,embeds:[new EmbedBuilder().setTitle('Reminder').setDescription(r.text).setColor(0xFEE75C).setTimestamp()]}); }catch{}
+      r.done=true; await r.save();
+    }
+  }catch{}
+}, 60*1000);
+
+async function handleRestCommands(message, command, args, prefix){
+  // !tempban - mit DB
+  if(command==='!tempban'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.BanMembers)) return replyEmbed(message,'Keine Berechtigung','Du benötigst Mitglieder bannen.',0xED4245);
+    let u=message.mentions.members.first()||(args[0]?await getMemberFromArg(message,args[0]):null); if(!u) return replyEmbed(message,'Tempban','Benutzung: `!tempban @User 1d Grund`',0xED4245);
+    if(!canModerate(message.member,u)) return replyEmbed(message,'Nicht möglich','Dieser User steht über dir.',0xED4245);
+    const ms=parseDuration(args[1]); if(!ms) return replyEmbed(message,'Tempban','Benutzung: `!tempban @User 1d Grund`',0xED4245);
+    const reason=args.slice(2).join(' ')||'Kein Grund angegeben';
+    await u.ban({reason:`Tempban ${formatDuration(ms)} - ${reason}`}).catch(()=>{});
+    await Tempban.create({guildId:message.guild.id,userId:u.id,unbanAt:new Date(Date.now()+ms),reason});
+    await reactDone(message); return replyEmbed(message,'User tempgebannt',`${u.user.tag} wurde für ${formatDuration(ms)} gebannt.\nGrund: ${reason}`,0x57F287);
+  }
+  if(command==='!unban'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.BanMembers)) return replyEmbed(message,'Keine Berechtigung','Du benötigst Mitglieder bannen.',0xED4245);
+    const uid=args[0]?.replace(/[<@!>]/g,''); if(!uid) return replyEmbed(message,'Entbannen','Benutzung: `!unban <User-ID>`',0xED4245);
+    try{ await message.guild.bans.remove(uid); await Tempban.deleteOne({guildId:message.guild.id,userId:uid}); await reactDone(message); return replyEmbed(message,'User entbannt',`User \`${uid}\` wurde entbannt.`,0x57F287); }catch{ return replyEmbed(message,'Fehler','User nicht gefunden oder nicht gebannt.',0xED4245); }
+  }
+  // !remember - mit DB
+  if(command==='!remember'||command==='!remind'||command==='!reminder'){
+    const ta=args[0]; const txt=args.slice(1).join(' '); if(!ta||!txt) return replyEmbed(message,'Reminder','Benutzung: `!remember 10m Hausaufgaben`',0xED4245);
+    const ms=parseDuration(ta); if(!ms) return replyEmbed(message,'Reminder','Benutzung: 10s, 10m, 1h, 1d',0xED4245);
+    await Reminder.create({guildId:message.guild.id,userId:message.author.id,channelId:message.channel.id,text:txt,remindAt:new Date(Date.now()+ms)});
+    await reactDone(message); return replyEmbed(message,'Reminder gesetzt',`Ich erinnere dich in ${ta}.\nReminder: ${txt}`,0x57F287);
+  }
+  // !history - begrenzt auf 5 Channels, kein Rate-Limit Spam
+  if(command==='!history'){
+    const t=message.mentions.users.first()||message.author;
+    const loading=await message.reply({embeds:[new EmbedBuilder().setTitle('Suche...').setDescription(`Suche die letzten 20 Nachrichten von ${t}...`).setColor(0xFEE75C).setTimestamp()]});
+    try{
+      let all=[]; const tcs=[...message.guild.channels.cache.filter(c=>c.isTextBased()&&c.viewable).values()].slice(0,5);
+      for(const ch of tcs){ try{ const f=await ch.messages.fetch({limit:50}).catch(()=>null); if(!f) continue; all.push(...[...f.values()].filter(m=>m.author.id===t.id)); }catch{} }
+      all.sort((a,b)=>b.createdTimestamp-a.createdTimestamp); const last20=all.slice(0,20);
+      if(!last20.length) return loading.edit({embeds:[new EmbedBuilder().setTitle('Nichts gefunden').setDescription(`Keine Nachrichten von ${t} gefunden.`).setColor(0xED4245).setTimestamp()]});
+      const list=last20.map((m,i)=>`${i+1}. ${m.channel} • <t:${Math.floor(m.createdTimestamp/1000)}:R>\n> ${(m.content||'Bild / Datei').slice(0,80).replace(/\n/g,' ')}\n> [Zur Nachricht](${m.url})`).join('\n\n');
+      return loading.edit({embeds:[new EmbedBuilder().setTitle(`History von ${t.username}`).setDescription(list.slice(0,4000)).setColor(0x5865F2).setThumbnail(t.displayAvatarURL()).setTimestamp()]});
+    }catch{ return loading.edit({embeds:[new EmbedBuilder().setTitle('Fehler').setDescription('Fehler beim Suchen.').setColor(0xED4245).setTimestamp()]}); }
+  }
+  // !leaderboard / !lb
+  if(command==='!leaderboard'||command==='!lb'){
+    const top=await Level.find({guildId:message.guild.id}).sort({level:-1,xp:-1}).limit(10);
+    if(!top.length) return replyEmbed(message,'Leaderboard','Noch keiner auf dem Leaderboard.',0xED4245);
+    let desc=''; const medals=['1.','2.','3.'];
+    for(let i=0;i<top.length;i++){ const u=top[i]; const m=await message.guild.members.fetch(u.userId).catch(()=>null); const n=m?m.user.username:'Unbekannt'; desc+=`${medals[i]||`${i+1}.`} ${n} - Level ${u.level} | ${u.xp} XP | ${u.messages} Nachrichten | ${formatVoice(u.voiceTime)}\n`; }
+    await reactDone(message); return replyEmbed(message,`Leaderboard - ${message.guild.name}`,desc,0xFEE75C);
+  }
+  // !leveldashboard
+  if(command==='!leveldashboard'){
+    const cfg=await getConfig(message.guild.id);
+    const tu=await Level.countDocuments({guildId:message.guild.id});
+    const topU=await Level.findOne({guildId:message.guild.id}).sort({level:-1,xp:-1});
+    const tot=await Level.aggregate([{$match:{guildId:message.guild.id}},{$group:{_id:null,total:{$sum:'$totalXp'},msgs:{$sum:'$messages'},voice:{$sum:'$voiceTime'}}}]);
+    const lrs=await LevelRole.find({guildId:message.guild.id}).sort({level:1});
+    let topN='Niemand'; if(topU){ const m=await message.guild.members.fetch(topU.userId).catch(()=>null); topN=m?`${m.user.username} (Level ${topU.level})`:`Level ${topU.level}`; }
+    await reactDone(message); return replyEmbed(message,`Level Dashboard - ${message.guild.name}`,'Übersicht über das Level-System',0x5865F2,[
+      {name:'User mit XP',value:`${tu}`,inline:true},{name:'Gesamt XP',value:`${tot[0]?.total||0}`,inline:true},{name:'Top User',value:topN,inline:true},
+      {name:'Gesamt Nachrichten',value:`${tot[0]?.msgs||0}`,inline:true},{name:'Gesamt Voice-Time',value:formatVoice(tot[0]?.voice||0),inline:true},
+      {name:'Level-Up Channel',value:cfg?.levelupChannelId?`<#${cfg.levelupChannelId}>`:'Nicht gesetzt',inline:false},
+      {name:'Level-Rollen',value:lrs.length?lrs.map(r=>`Level ${r.level} -> <@&${r.roleId}>`).join('\n'):'Keine Level-Rollen gesetzt',inline:false}
+    ]);
+  }
+  // !levelups
+  if(command==='!levelups'||command==='!levelupchannel'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) return replyEmbed(message,'Keine Berechtigung','Nur Admins.',0xED4245);
+    const ch=message.mentions.channels.first(); if(!ch) return replyEmbed(message,'Level-Ups','Benutzung: `!levelups #channel`',0xED4245);
+    await GuildConfig.findOneAndUpdate({guildId:message.guild.id},{levelupChannelId:ch.id},{upsert:true,new:true});
+    await reactDone(message); return replyEmbed(message,'Level-Up Channel gesetzt',`Level-Ups werden jetzt in ${ch} gesendet.`,0x57F287);
+  }
+  // !setlevelrole / !removelevelrole
+  if(command==='!setlevelrole'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) return replyEmbed(message,'Keine Berechtigung','Nur Admins.',0xED4245);
+    const lvl=parseInt(args[0]); const role=message.mentions.roles.first(); if(!lvl||!role) return replyEmbed(message,'Level-Rolle','Benutzung: `!setlevelrole 5 @Rolle`',0xED4245);
+    await LevelRole.findOneAndUpdate({guildId:message.guild.id,level:lvl},{roleId:role.id},{upsert:true,new:true});
+    await reactDone(message); return replyEmbed(message,'Level-Rolle gesetzt',`Ab Level ${lvl} bekommt man jetzt ${role}.`,0x57F287);
+  }
+  if(command==='!removelevelrole'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) return replyEmbed(message,'Keine Berechtigung','Nur Admins.',0xED4245);
+    const lvl=parseInt(args[0]); if(!lvl) return replyEmbed(message,'Level-Rolle','Benutzung: `!removelevelrole 5`',0xED4245);
+    await LevelRole.findOneAndDelete({guildId:message.guild.id,level:lvl});
+    await reactDone(message); return replyEmbed(message,'Level-Rolle entfernt',`Für Level ${lvl} gibt es jetzt keine Rolle mehr.`,0x57F287);
+  }
+  // !multiplier
+  if(command==='!multiplier'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) return replyEmbed(message,'Keine Berechtigung','Nur Admins.',0xED4245);
+    if(args[0]?.toLowerCase()==='list'){ const all=await Multiplier.find({guildId:message.guild.id}); if(!all.length) return replyEmbed(message,'Multiplier','Keine Multiplier gesetzt.',0xED4245); return replyEmbed(message,'XP-Multiplier',all.map(m=>`<@&${m.roleId}> -> ${m.multiplier}x XP`).join('\n'),0xFEE75C); }
+    const role=message.mentions.roles.first(); const amt=parseFloat(args[1]); if(!role||isNaN(amt)) return replyEmbed(message,'Multiplier','Benutzung: `!multiplier @Rolle 2` oder `!multiplier list`',0xED4245);
+    if(amt<=1){ await Multiplier.findOneAndDelete({guildId:message.guild.id,roleId:role.id}); return replyEmbed(message,'Multiplier entfernt',`Für ${role} gibt es jetzt keinen Multiplier mehr.`,0x57F287); }
+    await Multiplier.findOneAndUpdate({guildId:message.guild.id,roleId:role.id},{multiplier:amt},{upsert:true,new:true});
+    await reactDone(message); return replyEmbed(message,'Multiplier gesetzt',`${role} bekommt jetzt ${amt}x XP.`,0x57F287);
+  }
+  // !givexp / !resetxp
+  if(command==='!givexp'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) return replyEmbed(message,'Keine Berechtigung','Nur Admins.',0xED4245);
+    const t=message.mentions.users.first(); const amt=parseInt(args[1]); if(!t||isNaN(amt)||amt<=0) return replyEmbed(message,'XP geben','Benutzung: `!givexp @User 500`',0xED4245);
+    let u=await getOrCreateLevel(t.id,message.guild.id); const old=u.level; u.xp+=amt; u.totalXp+=amt; let up=false;
+    while(u.xp>=getNeededXp(u.level)){ u.xp-=getNeededXp(u.level); u.level+=1; up=true; } await u.save();
+    if(up){ const m=await message.guild.members.fetch(t.id).catch(()=>null); if(m) await handleLevelUp(m,u,message.channel); }
+    await reactDone(message); return replyEmbed(message,'XP vergeben',`${t} hat ${amt} XP erhalten.\nJetzt: Level ${u.level} | ${u.xp} / ${getNeededXp(u.level)} XP${u.level>old?`\nLevel-Up ${old} -> ${u.level}`:''}`,0x57F287);
+  }
+  if(command==='!resetxp'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) return replyEmbed(message,'Keine Berechtigung','Nur Admins.',0xED4245);
+    const t=message.mentions.users.first(); if(!t) return replyEmbed(message,'XP zurücksetzen','Benutzung: `!resetxp @User`',0xED4245);
+    await Level.findOneAndUpdate({userId:t.id,guildId:message.guild.id},{xp:0,level:1,messages:0,voiceTime:0,totalXp:0},{upsert:true,new:true});
+    await reactDone(message); return replyEmbed(message,'XP zurückgesetzt',`${t} wurde auf Level 1 | 0 XP zurückgesetzt.`,0x57F287);
+  }
+  // !topvoice / !topchat / !daily
+  if(command==='!topvoice'){
+    const top=await Level.find({guildId:message.guild.id}).sort({voiceTime:-1}).limit(10); if(!top.length) return replyEmbed(message,'Top Voice','Noch keine Voice-Time.',0xED4245);
+    let d=''; for(let i=0;i<top.length;i++){ const m=await message.guild.members.fetch(top[i].userId).catch(()=>null); d+=`${i+1}. ${m?m.user.username:'Unbekannt'} - ${formatVoice(top[i].voiceTime)}\n`; }
+    await reactDone(message); return replyEmbed(message,`Top Voice - ${message.guild.name}`,d,0x5865F2);
+  }
+  if(command==='!topchat'){
+    const top=await Level.find({guildId:message.guild.id}).sort({messages:-1}).limit(10); if(!top.length) return replyEmbed(message,'Top Chat','Noch keine Nachrichten.',0xED4245);
+    let d=''; for(let i=0;i<top.length;i++){ const m=await message.guild.members.fetch(top[i].userId).catch(()=>null); d+=`${i+1}. ${m?m.user.username:'Unbekannt'} - ${top[i].messages} Nachrichten\n`; }
+    await reactDone(message); return replyEmbed(message,`Top Chat - ${message.guild.name}`,d,0x57F287);
+  }
+  if(command==='!daily'){
+    let u=await getOrCreateLevel(message.author.id,message.guild.id); const cfg=await getConfig(message.guild.id);
+    const now=new Date(); if(u.lastDaily&&(now-u.lastDaily)<24*60*60*1000){ const left=24*60*60*1000-(now-u.lastDaily); return replyEmbed(message,'Daily bereits geholt',`In ${Math.floor(left/3600000)}h ${Math.floor((left%3600000)/60000)}m wieder.`,0xFEE75C); }
+    const min=cfg?.dailyXpMin||100; const max=cfg?.dailyXpMax||200; const reward=min+Math.floor(Math.random()*(max-min+1)); const coins=cfg?.dailyCoins||50;
+    u.xp+=reward; u.totalXp+=reward; u.lastDaily=now; while(u.xp>=getNeededXp(u.level)){ u.xp-=getNeededXp(u.level); u.level+=1; } await u.save();
+    try{ await Economy.findOneAndUpdate({userId:message.author.id,guildId:message.guild.id},{$inc:{coins}},{upsert:true}); }catch{}
+    await reactDone(message); return replyEmbed(message,'Daily Belohnung',`Du hast ${reward} XP + ${coins} Coins erhalten.\nJetzt: Level ${u.level} | ${u.xp} / ${getNeededXp(u.level)} XP`,0x57F287);
+  }
+  // !blacklist / !free / !addblrole / !removeblrole
+  if(command==='!addblrole'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.ManageRoles)) return replyEmbed(message,'Keine Berechtigung','Du benötigst Rollen verwalten.',0xED4245);
+    const role=message.mentions.roles.first(); if(!role) return replyEmbed(message,'Blacklist-Rolle','Benutzung: `!addblrole @Rolle`',0xED4245);
+    await BlacklistRoleConfig.findOneAndUpdate({guildId:message.guild.id},{roleId:role.id},{upsert:true,new:true});
+    await reactDone(message); return replyEmbed(message,'Blacklist-Rolle gesetzt',`Blacklist-Rolle ist jetzt: ${role}`,0x57F287);
+  }
+  if(command==='!removeblrole'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.ManageRoles)) return replyEmbed(message,'Keine Berechtigung','Du benötigst Rollen verwalten.',0xED4245);
+    await BlacklistRoleConfig.findOneAndDelete({guildId:message.guild.id});
+    await reactDone(message); return replyEmbed(message,'Blacklist-Rolle entfernt','Blacklist-Rolle wurde entfernt.',0x57F287);
+  }
+  if(command==='!blacklist'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.ModerateMembers)) return replyEmbed(message,'Keine Berechtigung','Du benötigst Mitglieder moderieren.',0xED4245);
+    let t=message.mentions.members.first()||(args[0]?await getMemberFromArg(message,args[0]):null); if(!t) return replyEmbed(message,'Blacklist','Benutzung: `!blacklist @User Grund`',0xED4245);
+    if(t.id===message.author.id) return replyEmbed(message,'Nicht möglich','Du kannst dich nicht selbst blacklisten.',0xED4245);
+    if(!canModerate(message.member,t)) return replyEmbed(message,'Nicht möglich','Dieser User steht über dir.',0xED4245);
+    let blId=await getBlacklistRoleId(message.guild.id); let bl=blId?message.guild.roles.cache.get(blId):message.guild.roles.cache.find(r=>r.name.toLowerCase()==='blacklist');
+    if(!bl){ try{ bl=await message.guild.roles.create({name:'Blacklist',color:0x000000,reason:'Blacklist Rolle'}); }catch{ return replyEmbed(message,'Fehler','Blacklist-Rolle konnte nicht erstellt werden.',0xED4245); } }
+    const old=t.roles.cache.filter(r=>r.id!==message.guild.id).map(r=>r.id);
+    await BlacklistData.findOneAndUpdate({guildId:message.guild.id,userId:t.id},{oldRoles:old},{upsert:true,new:true});
+    try{ await t.roles.remove(old).catch(()=>{}); await t.roles.add(bl).catch(()=>{}); await t.timeout(28*24*60*60*1000,'Blacklisted').catch(()=>{}); }catch{ return replyEmbed(message,'Fehler','Blacklist fehlgeschlagen.',0xED4245); }
+    const reason=args.slice(1).join(' ')||'Kein Grund angegeben'; await reactDone(message); return replyEmbed(message,'User geblacklistet',`${t} wurde geblacklistet.\nGrund: ${reason}\nAlle Rollen entfernt, Timeout: 28 Tage`,0xED4245);
+  }
+  if(command==='!free'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.ModerateMembers)) return replyEmbed(message,'Keine Berechtigung','Du benötigst Mitglieder moderieren.',0xED4245);
+    let t=message.mentions.members.first()||(args[0]?await getMemberFromArg(message,args[0]):null); if(!t) return replyEmbed(message,'Befreien','Benutzung: `!free @User`',0xED4245);
+    let blId=await getBlacklistRoleId(message.guild.id); let bl=blId?message.guild.roles.cache.get(blId):message.guild.roles.cache.find(r=>r.name.toLowerCase()==='blacklist');
+    const saved=await BlacklistData.findOne({guildId:message.guild.id,userId:t.id}); const old=(saved?.oldRoles||[]).filter(id=>message.guild.roles.cache.has(id));
+    try{ if(bl) await t.roles.remove(bl).catch(()=>{}); await t.timeout(null).catch(()=>{}); if(old.length) await t.roles.add(old).catch(()=>{}); await BlacklistData.findOneAndDelete({guildId:message.guild.id,userId:t.id}); }catch{ return replyEmbed(message,'Fehler','Fehler beim Befreien.',0xED4245); }
+    await reactDone(message); return replyEmbed(message,'User befreit',`${t} wurde befreit. Alte Rollen wurden zurückgegeben.`,0x57F287);
+  }
+  // !joinrole / !removejoinrole
+  if(command==='!joinrole'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) return replyEmbed(message,'Keine Berechtigung','Nur Admins.',0xED4245);
+    if(args[0]==='status'){ const d=await JoinRole.findOne({guildId:message.guild.id}); if(!d) return replyEmbed(message,'Join-Rolle','Es ist keine Join-Rolle gesetzt.',0xED4245); return replyEmbed(message,'Join-Rolle',`Join-Rolle ist: <@&${d.roleId}>`,0x57F287); }
+    const role=message.mentions.roles.first(); if(!role) return replyEmbed(message,'Join-Rolle','Benutzung: `!joinrole @Rolle`',0xED4245);
+    await JoinRole.findOneAndUpdate({guildId:message.guild.id},{guildId:message.guild.id,roleId:role.id,enabled:true},{upsert:true,new:true});
+    await reactDone(message); return replyEmbed(message,'Join-Rolle gesetzt',`Join-Rolle ist jetzt: ${role}`,0x57F287);
+  }
+  if(command==='!removejoinrole'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) return replyEmbed(message,'Keine Berechtigung','Nur Admins.',0xED4245);
+    await JoinRole.deleteOne({guildId:message.guild.id});
+    await reactDone(message); return replyEmbed(message,'Join-Rolle entfernt','Join-Rolle wurde entfernt.',0x57F287);
+  }
+  // !report + report channels
+  if(command==='!addchannelreport'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) return replyEmbed(message,'Keine Berechtigung','Nur Admins.',0xED4245);
+    const ch=message.mentions.channels.first(); if(!ch) return replyEmbed(message,'Report-Channel','Benutzung: `!addchannelreport #channel`',0xED4245);
+    const ids=await getReportChannels(message.guild.id); if(ids.includes(ch.id)) return replyEmbed(message,'Report-Channel',`${ch} ist schon ein Report-Channel.`,0xFEE75C);
+    await ReportConfig.findOneAndUpdate({guildId:message.guild.id},{$push:{channelIds:ch.id}},{upsert:true,new:true});
+    await reactDone(message); return replyEmbed(message,'Report-Channel hinzugefügt',`${ch} wurde als Report-Channel hinzugefügt.`,0x57F287);
+  }
+  if(command==='!removechannelreport'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) return replyEmbed(message,'Keine Berechtigung','Nur Admins.',0xED4245);
+    const ch=message.mentions.channels.first(); if(!ch) return replyEmbed(message,'Report-Channel','Benutzung: `!removechannelreport #channel`',0xED4245);
+    await ReportConfig.findOneAndUpdate({guildId:message.guild.id},{$pull:{channelIds:ch.id}});
+    await reactDone(message); return replyEmbed(message,'Report-Channel entfernt',`${ch} wurde entfernt.`,0x57F287);
+  }
+  if(command==='!reportchannelstatus'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) return replyEmbed(message,'Keine Berechtigung','Nur Admins.',0xED4245);
+    const ids=await getReportChannels(message.guild.id); if(!ids.length) return replyEmbed(message,'Report-Channel','Kein Report-Channel gesetzt.',0xED4245);
+    await reactDone(message); return replyEmbed(message,'Report-Channel Status',ids.map(id=>`<#${id}> - \`${id}\``).join('\n'),0x5865F2);
+  }
+  if(command==='!report'){
+    const t=message.mentions.members.first()||message.mentions.users.first(); if(!t) return replyEmbed(message,'Report','Benutzung: `!report @User Grund`',0xED4245);
+    const reason=args.slice(1).join(' ')||'Kein Grund angegeben'; const ids=await getReportChannels(message.guild.id); if(!ids.length) return replyEmbed(message,'Report','Kein Report-Channel gesetzt. Admin: `!addchannelreport #channel`',0xED4245);
+    for(const cid of ids){ const ch=message.guild.channels.cache.get(cid)||await message.guild.channels.fetch(cid).catch(()=>null); if(ch) await ch.send({embeds:[new EmbedBuilder().setTitle('Neuer Report').setColor(0xED4245).addFields({name:'Gemeldeter User',value:`${t} - \`${t.user?.tag||t.tag||t.id}\``,inline:true},{name:'Gemeldet von',value:`${message.author} - \`${message.author.tag}\``,inline:true},{name:'Channel',value:`${message.channel}`,inline:true},{name:'Grund',value:reason.slice(0,1000),inline:false},{name:'Link',value:`[Zur Nachricht](${message.url})`,inline:false}).setTimestamp()]}).catch(()=>{}); }
+    await reactDone(message); return replyEmbed(message,'Report gesendet',`Report gegen ${t} wurde gesendet.`,0x57F287);
+  }
+  // !dm, !id, !owner, !hallo, !distanze, !partnership, !invite, !dashboard
+  if(command==='!dm'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.ManageMessages)) return replyEmbed(message,'Keine Berechtigung','Du benötigst Nachrichten verwalten.',0xED4245);
+    let u=message.mentions.members.first()||(args[0]?await getMemberFromArg(message,args[0]):null); if(!u) return replyEmbed(message,'DM','Benutzung: `!dm @User Text`',0xED4245);
+    const text=args.slice(1).join(' '); if(!text) return replyEmbed(message,'DM','Text fehlt.',0xED4245);
+    try{ await u.send({embeds:[new EmbedBuilder().setTitle('Neue Nachricht').setDescription(text).setColor(0x5865F2).addFields({name:'Server',value:message.guild.name,inline:true}).setTimestamp()]}); await reactDone(message); return replyEmbed(message,'DM gesendet',`DM wurde an ${u.user.tag} gesendet.`,0x57F287); }catch{ return replyEmbed(message,'Fehler',`DM an ${u.user.tag} konnte nicht gesendet werden. DMs sind zu.`,0xED4245); }
+  }
+  if(command==='!id'){
+    await message.delete().catch(()=>{});
+    const target=message.mentions.users.first()||message.author;
+    try{ await message.author.send(`ID zum Kopieren:\n\`${target.id}\``); }catch{ const m=await message.channel.send(`${message.author}, mach deine DMs an, dann schicke ich dir die ID privat.`); setTimeout(()=>m.delete().catch(()=>{}),5000); }
+    return;
+  }
+  if(command==='!owner'){
+    await reactDone(message); return replyEmbed(message,'Ersteller von Beni Bot','Elyias',0xFEE75C,[{name:'Name',value:'Elyias',inline:true},{name:'Rolle',value:'Founder & Developer',inline:true}]);
+  }
+  if(command==='!hallo'){
+    await reactDone(message); return replyEmbed(message,'Hallo','Wie geht es dir?',0x57F287);
+  }
+  if(command==='!distanze'||command==='!distanz'){
+    await reactDone(message); return replyEmbed(message,'Distanzierung',`Wir ${message.guild.name} distanzieren uns von der gesagten Aussage und unterstützen sie nicht.`,0xED4245);
+  }
+  if(command==='!invite'){
+    await reactDone(message);
+    const row=new ActionRowBuilder().addComponents(new ButtonBuilder().setLabel('Bot einladen').setStyle(ButtonStyle.Link).setURL('https://discord.com/oauth2/authorize?client_id=1568252045574668298&permissions=8&scope=bot%20applications.commands'),new ButtonBuilder().setLabel('Support Server').setStyle(ButtonStyle.Link).setURL('https://discord.gg/7gqzytC3SH'));
+    return message.channel.send({embeds:[new EmbedBuilder().setTitle('Beni Bot einladen').setDescription('Lade Beni Bot auf deinen eigenen Server ein.').setColor(0x5865F2).setTimestamp()],components:[row]});
+  }
+  if(command==='!dashboard'||command==='!dash'||command==='!website'||command==='!web'){
+    await reactDone(message);
+    const row=new ActionRowBuilder().addComponents(new ButtonBuilder().setLabel('Dashboard öffnen').setStyle(ButtonStyle.Link).setURL('https://beni-bot-dashboard.netlify.app/'));
+    return message.channel.send({embeds:[new EmbedBuilder().setTitle('Beni Bot - Dashboard').setDescription('Hier kannst du alles rund um Beni Bot sehen.\n\nLink: https://beni-bot-dashboard.netlify.app/').setColor(0x5865F2).setTimestamp()],components:[row]});
+  }
+  if(command==='!partnership'){
+    let link=args[0]; if(!link) return replyEmbed(message,'Partnerschaft','Benutzung: `!partnership https://discord.gg/deinserver`',0xED4245);
+    let code=link.replace('https://discord.gg/','').replace('http://discord.gg/','').replace('discord.gg/','').replace('https://discord.com/invite/','').split('/')[0].split('?')[0];
+    let inv=null; try{ inv=await client.fetchInvite(code); }catch{}
+    const gn=inv?.guild?.name||message.guild.name; const mc=inv?.approximate_member_count||message.guild.memberCount;
+    await reactDone(message);
+    return message.channel.send({embeds:[new EmbedBuilder().setTitle(`Partnerschaft - ${gn}`).setDescription(`Neue Partnerschaft mit ${gn}\n\nMember: ${mc}\n\nEinladung: ${link}`).setColor(0xFF00AA).setThumbnail(inv?.guild?.iconURL({size:512})||message.guild.iconURL({size:512})||client.user.displayAvatarURL()).setTimestamp()]});
+  }
+  // !bewerbungstext / !application / !mod
+  if(command==='!bewerbungstext'){
+    if(!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) return replyEmbed(message,'Keine Berechtigung','Nur Admins.',0xED4245);
+    const text=args.join(' '); if(!text) return replyEmbed(message,'Bewerbungstext','Benutzung: `!bewerbungstext Dein Text`',0xED4245);
+    // AppText ist in Teil 1 nicht definiert, deshalb hier einfach als GuildConfig-Text speichern - für volle Version AppText Schema aus v8.0 übernehmen
+    await GuildConfig.findOneAndUpdate({guildId:message.guild.id},{applicationText:text},{upsert:true,new:true});
+    await reactDone(message); return replyEmbed(message,'Bewerbungstext gespeichert',text,0x57F287);
+  }
+  if(command==='!application'||command==='!mod'){
+    const cfg=await getConfig(message.guild.id); const txt=cfg?.applicationText;
+    if(txt){ await reactDone(message); return replyEmbed(message,`Bewerbung - ${message.guild.name}`,txt,0x5865F2); }
+    if(command==='!mod'&&args.length){
+      const target=message.mentions.members.first(); const text=args.filter(a=>!a.startsWith('<@')).join(' ');
+      if(target&&text){ try{ await target.send({embeds:[new EmbedBuilder().setTitle('Nachricht vom Mod-Team').setDescription(text).setColor(0xFEE75C).addFields({name:'Server',value:message.guild.name,inline:true},{name:'Von',value:message.author.tag,inline:true}).setTimestamp()]}); }catch{} return replyEmbed(message,'Mod-Nachricht gesendet',`Nachricht wurde an ${target} gesendet.`,0x57F287); }
+    }
+    const mods=message.guild.members.cache.filter(m=>!m.user.bot&&(m.permissions.has(PermissionsBitField.Flags.ModerateMembers)||m.permissions.has(PermissionsBitField.Flags.Administrator)));
+    const list=mods.size?[...mods.values()].slice(0,20).map(m=>`${m} - \`${m.user.tag}\``).join('\n'):'Keine Mods gefunden.';
+    await reactDone(message); return replyEmbed(message,`Mod-Team - ${message.guild.name}`,list,0x5865F2);
+  }
+  return null;
+}
+
+// SO IN messageCreate EINBAUEN (nach Teil 3):
+// let done = await handleRestCommands(message, command, args, prefix); if(done) return;
+// if(!done) { await reactDone(message); return replyEmbed(message,'Command nicht gefunden',`Der Command \`${prefix}${command.slice(1)}\` existiert nicht. Schau mit \`${prefix}help\`.`,0xED4245); }
