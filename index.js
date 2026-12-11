@@ -1942,3 +1942,676 @@ async function handleUserCommands(message, command, args, prefix) {
 // ENDE TEIL 2 - WEITER MIT TEIL 3
 // Teil 3: Setup + Welcome + Channel + Logger + Voice XP + messageCreate + interactionCreate + Login
 // ============================================================================
+
+
+// ============================================================================
+// BENI BOT v9.0 - TEIL 3 / 3
+// SETUP + WELCOME + LOGGER + VOICE + CHANNEL + MESSAGE HANDLER + LOGIN
+// Zeilen: 1000+
+// WICHTIG: Unter Teil 2 einfügen, danach läuft der Bot
+// ============================================================================
+
+// ============================================================================
+// 17. SETUP + WELCOME + CHANNEL COMMANDS - ALLE WIE VORHER
+// ============================================================================
+
+async function handleSetupCommands(message, command, args, prefix) {
+
+  // !setprefix
+  if (command === '!setprefix') {
+    if (!isOwnerOrAdmin(message.member)) return replyEmbed(message, 'Keine Berechtigung', 'Nur Admins.', BOT_COLOR_RED);
+    const np = args[0];
+    if (!np || np.length > 3) return replyEmbed(message, 'Prefix setzen', 'Benutzung: `!setprefix ?` - max 3 Zeichen', BOT_COLOR_RED);
+    await Prefix.findOneAndUpdate({ guildId: message.guild.id }, { prefix: np }, { upsert: true, new: true });
+    await reactDone(message);
+    return replyEmbed(message, 'Prefix gesetzt', `Neuer Prefix ist: \`${np}\`\nBeispiel: \`${np}help\``, BOT_COLOR_GREEN);
+  }
+
+  // !enablewm
+  if (command === '!enablewm') {
+    if (!message.member.permissions.has(PermissionsBitField.Flags.ManageChannels) && !isOwner(message.author.id)) return replyEmbed(message, 'Keine Berechtigung', 'Du benötigst Kanäle verwalten.', BOT_COLOR_RED);
+    const ch = message.mentions.channels.first();
+    if (!ch) return replyEmbed(message, 'Welcome', 'Benutzung: `!enablewm #channel`', BOT_COLOR_RED);
+    await WelcomeConfig.findOneAndUpdate({ guildId: message.guild.id }, { channelId: ch.id, enabled: true }, { upsert: true, new: true });
+    await reactDone(message);
+    return replyEmbed(message, 'Welcome aktiviert', `Neue Mitglieder werden jetzt in ${ch} begrüßt.`, BOT_COLOR_GREEN);
+  }
+
+  // !disablewm
+  if (command === '!disablewm') {
+    if (!message.member.permissions.has(PermissionsBitField.Flags.ManageChannels) && !isOwner(message.author.id)) return replyEmbed(message, 'Keine Berechtigung', 'Du benötigst Kanäle verwalten.', BOT_COLOR_RED);
+    await WelcomeConfig.findOneAndDelete({ guildId: message.guild.id });
+    await reactDone(message);
+    return replyEmbed(message, 'Welcome deaktiviert', 'Neue Mitglieder werden nicht mehr begrüßt.', BOT_COLOR_GREEN);
+  }
+
+  // !editwm
+  if (command === '!editwm') {
+    if (!message.member.permissions.has(PermissionsBitField.Flags.ManageChannels) && !isOwner(message.author.id)) return replyEmbed(message, 'Keine Berechtigung', 'Du benötigst Kanäle verwalten.', BOT_COLOR_RED);
+    const txt = args.join(' ');
+    if (!txt) return replyEmbed(message, 'Welcome-Text', 'Benutzung: `!editwm Willkommen {user} auf {server}!` - Platzhalter: {user} {server} {member}', BOT_COLOR_RED);
+    await WelcomeConfig.findOneAndUpdate({ guildId: message.guild.id }, { text: txt }, { upsert: true, new: true });
+    await reactDone(message);
+    return replyEmbed(message, 'Welcome-Text gesetzt', txt, BOT_COLOR_GREEN);
+  }
+
+  // !messagelog
+  if (command === '!messagelog') {
+    if (!isOwnerOrAdmin(message.member)) return replyEmbed(message, 'Keine Berechtigung', 'Nur Admins.', BOT_COLOR_RED);
+    if (args[0]?.toLowerCase() === 'off') {
+      await LogConfig.findOneAndDelete({ guildId: message.guild.id });
+      return replyEmbed(message, 'Message Log deaktiviert', 'Es werden keine Nachrichten mehr geloggt.', BOT_COLOR_RED);
+    }
+    const tc = message.mentions.channels.first();
+    if (!tc) return replyEmbed(message, 'Message Log', 'Benutzung: `!messagelog #logs` oder `!messagelog off`', BOT_COLOR_RED);
+    await LogConfig.findOneAndUpdate({ guildId: message.guild.id }, { channelId: tc.id, enabled: true }, { upsert: true, new: true });
+    return replyEmbed(message, 'Message Log aktiviert', `Bearbeitete und gelöschte Nachrichten werden jetzt in ${tc} geloggt.`, BOT_COLOR_GREEN);
+  }
+
+  // !joinrole
+  if (command === '!joinrole') {
+    if (!isOwnerOrAdmin(message.member)) return replyEmbed(message, 'Keine Berechtigung', 'Nur Admins.', BOT_COLOR_RED);
+    if (args[0] === 'status') {
+      const d = await JoinRole.findOne({ guildId: message.guild.id });
+      if (!d) return replyEmbed(message, 'Join-Rolle', 'Es ist keine Join-Rolle gesetzt.', BOT_COLOR_RED);
+      return replyEmbed(message, 'Join-Rolle', `Join-Rolle ist: <@&${d.roleId}>`, BOT_COLOR_GREEN);
+    }
+    const role = message.mentions.roles.first();
+    if (!role) return replyEmbed(message, 'Join-Rolle', 'Benutzung: `!joinrole @Rolle`', BOT_COLOR_RED);
+    await JoinRole.findOneAndUpdate({ guildId: message.guild.id }, { guildId: message.guild.id, roleId: role.id, enabled: true }, { upsert: true, new: true });
+    await reactDone(message);
+    return replyEmbed(message, 'Join-Rolle gesetzt', `Join-Rolle ist jetzt: ${role}`, BOT_COLOR_GREEN);
+  }
+
+  // !removejoinrole
+  if (command === '!removejoinrole') {
+    if (!isOwnerOrAdmin(message.member)) return replyEmbed(message, 'Keine Berechtigung', 'Nur Admins.', BOT_COLOR_RED);
+    await JoinRole.deleteOne({ guildId: message.guild.id });
+    await reactDone(message);
+    return replyEmbed(message, 'Join-Rolle entfernt', 'Join-Rolle wurde entfernt.', BOT_COLOR_GREEN);
+  }
+
+  // !addchannelreport
+  if (command === '!addchannelreport') {
+    if (!isOwnerOrAdmin(message.member)) return replyEmbed(message, 'Keine Berechtigung', 'Nur Admins.', BOT_COLOR_RED);
+    const ch = message.mentions.channels.first();
+    if (!ch) return replyEmbed(message, 'Report-Channel', 'Benutzung: `!addchannelreport #channel`', BOT_COLOR_RED);
+    const ids = await getReportChannels(message.guild.id);
+    if (ids.includes(ch.id)) return replyEmbed(message, 'Report-Channel', `${ch} ist schon ein Report-Channel.`, BOT_COLOR_YELLOW);
+    await ReportConfig.findOneAndUpdate({ guildId: message.guild.id }, { $push: { channelIds: ch.id } }, { upsert: true, new: true });
+    await reactDone(message);
+    return replyEmbed(message, 'Report-Channel hinzugefügt', `${ch} wurde als Report-Channel hinzugefügt.`, BOT_COLOR_GREEN);
+  }
+
+  // !removechannelreport
+  if (command === '!removechannelreport') {
+    if (!isOwnerOrAdmin(message.member)) return replyEmbed(message, 'Keine Berechtigung', 'Nur Admins.', BOT_COLOR_RED);
+    const ch = message.mentions.channels.first();
+    if (!ch) return replyEmbed(message, 'Report-Channel', 'Benutzung: `!removechannelreport #channel`', BOT_COLOR_RED);
+    await ReportConfig.findOneAndUpdate({ guildId: message.guild.id }, { $pull: { channelIds: ch.id } });
+    await reactDone(message);
+    return replyEmbed(message, 'Report-Channel entfernt', `${ch} wurde entfernt.`, BOT_COLOR_GREEN);
+  }
+
+  // !reportchannelstatus
+  if (command === '!reportchannelstatus') {
+    if (!isOwnerOrAdmin(message.member)) return replyEmbed(message, 'Keine Berechtigung', 'Nur Admins.', BOT_COLOR_RED);
+    const ids = await getReportChannels(message.guild.id);
+    if (!ids.length) return replyEmbed(message, 'Report-Channel', 'Kein Report-Channel gesetzt.', BOT_COLOR_RED);
+    await reactDone(message);
+    return replyEmbed(message, 'Report-Channel Status', ids.map(id => `<#${id}> - \`${id}\``).join('\n'), BOT_COLOR_MAIN);
+  }
+
+  // !sag
+  if (command === '!sag') {
+    if (!message.member.permissions.has(PermissionsBitField.Flags.ManageMessages) && !isOwner(message.author.id)) return replyEmbed(message, 'Keine Berechtigung', 'Du benötigst Nachrichten verwalten.', BOT_COLOR_RED);
+    const text = args.join(' ');
+    if (!text) return replyEmbed(message, 'Sag', 'Benutzung: `!sag Hallo`', BOT_COLOR_RED);
+    await message.delete().catch(() => {});
+    return message.channel.send({ embeds: [new EmbedBuilder().setDescription(text).setColor(BOT_COLOR_MAIN).setTimestamp()] });
+  }
+
+  // !sayembed - Slash + Prefix Version
+  if (command === '!sayembed') {
+    if (!message.member.permissions.has(PermissionsBitField.Flags.ManageMessages) && !isOwner(message.author.id)) return replyEmbed(message, 'Keine Berechtigung', 'Du benötigst Nachrichten verwalten.', BOT_COLOR_RED);
+    const text = args.join(' ');
+    if (!text) return replyEmbed(message, 'SayEmbed', 'Benutzung: `!sayembed Hallo Welt`', BOT_COLOR_RED);
+    await message.delete().catch(() => {});
+    return message.channel.send({ embeds: [new EmbedBuilder().setTitle('Nachricht').setDescription(text).setColor(BOT_COLOR_MAIN).setFooter({ text: `Gesendet von ${message.author.tag}` }).setTimestamp()] });
+  }
+
+  // !sendmessage
+  if (command === '!sendmessage') {
+    if (!message.member.permissions.has(PermissionsBitField.Flags.ManageMessages) && !isOwner(message.author.id)) return replyEmbed(message, 'Keine Berechtigung', 'Du benötigst Nachrichten verwalten.', BOT_COLOR_RED);
+    const ch = message.mentions.channels.first();
+    if (!ch) return replyEmbed(message, 'Senden', 'Benutzung: `!sendmessage #channel Text`', BOT_COLOR_RED);
+    const text = args.slice(1).join(' ');
+    if (!text) return replyEmbed(message, 'Senden', 'Text fehlt.', BOT_COLOR_RED);
+    await ch.send({ embeds: [new EmbedBuilder().setTitle('Nachricht').setDescription(text).setColor(BOT_COLOR_MAIN).setFooter({ text: `Gesendet von ${message.author.tag}` }).setTimestamp()] });
+    await reactDone(message);
+    return replyEmbed(message, 'Gesendet', `Nachricht wurde in ${ch} gesendet.`, BOT_COLOR_GREEN);
+  }
+
+  // !dm
+  if (command === '!dm') {
+    if (!message.member.permissions.has(PermissionsBitField.Flags.ManageMessages) && !isOwner(message.author.id)) return replyEmbed(message, 'Keine Berechtigung', 'Du benötigst Nachrichten verwalten.', BOT_COLOR_RED);
+    const u = message.mentions.members.first() || (args[0] ? await getMemberFromArg(message, args[0]) : null);
+    if (!u) return replyEmbed(message, 'DM', 'Benutzung: `!dm @User Text`', BOT_COLOR_RED);
+    const text = args.slice(1).join(' ');
+    if (!text) return replyEmbed(message, 'DM', 'Text fehlt.', BOT_COLOR_RED);
+    try {
+      await u.send({ embeds: [new EmbedBuilder().setTitle('Neue Nachricht').setDescription(text).setColor(BOT_COLOR_MAIN).addFields({ name: 'Server', value: message.guild.name, inline: true }).setTimestamp()] });
+      await reactDone(message);
+      return replyEmbed(message, 'DM gesendet', `DM wurde an ${u.user.tag} gesendet.`, BOT_COLOR_GREEN);
+    } catch {
+      return replyEmbed(message, 'Fehler', `DM an ${u.user.tag} konnte nicht gesendet werden. DMs sind zu.`, BOT_COLOR_RED);
+    }
+  }
+
+  // !lock
+  if (command === '!lock') {
+    if (!message.member.permissions.has(PermissionsBitField.Flags.ManageChannels) && !isOwner(message.author.id)) return replyEmbed(message, 'Keine Berechtigung', 'Du benötigst Kanäle verwalten.', BOT_COLOR_RED);
+    await message.channel.permissionOverwrites.edit(message.guild.roles.everyone, { SendMessages: false });
+    await reactDone(message);
+    return replyEmbed(message, 'Channel gesperrt', 'In diesem Channel kann jetzt niemand mehr schreiben.', BOT_COLOR_GREEN);
+  }
+
+  // !unlock
+  if (command === '!unlock') {
+    if (!message.member.permissions.has(PermissionsBitField.Flags.ManageChannels) && !isOwner(message.author.id)) return replyEmbed(message, 'Keine Berechtigung', 'Du benötigst Kanäle verwalten.', BOT_COLOR_RED);
+    await message.channel.permissionOverwrites.edit(message.guild.roles.everyone, { SendMessages: true });
+    await reactDone(message);
+    return replyEmbed(message, 'Channel entsperrt', 'Ihr könnt hier wieder schreiben.', BOT_COLOR_GREEN);
+  }
+
+  // !lockall / !unlockall
+  if (command === '!lockall' || command === '!unlockall') {
+    if (!message.member.permissions.has(PermissionsBitField.Flags.ManageChannels) && !isOwner(message.author.id)) return replyEmbed(message, 'Keine Berechtigung', 'Du benötigst Kanäle verwalten.', BOT_COLOR_RED);
+    if (args[0] !== 'confirm') return replyEmbed(message, 'Bestätigung nötig', `Bist du sicher? Benutzung: \`${command} confirm\`\nDamit werden alle Text-Channels ${command === '!lockall' ? 'gesperrt' : 'entsperrt'}.`, BOT_COLOR_YELLOW);
+    const val = command === '!lockall' ? false : true;
+    let count = 0;
+    const tcs = message.guild.channels.cache.filter(c => c.type === ChannelType.GuildText);
+    for (const [, ch] of tcs) {
+      try {
+        await ch.permissionOverwrites.edit(message.guild.roles.everyone, { SendMessages: val });
+        count++;
+      } catch {}
+    }
+    await reactDone(message);
+    return replyEmbed(message, val ? 'Alle Channels entsperrt' : 'Alle Channels gesperrt', `${count} Channels wurden ${val ? 'entsperrt' : 'gesperrt'}.`, BOT_COLOR_GREEN);
+  }
+
+  // !bewerbungstext
+  if (command === '!bewerbungstext') {
+    if (!isOwnerOrAdmin(message.member)) return replyEmbed(message, 'Keine Berechtigung', 'Nur Admins.', BOT_COLOR_RED);
+    const text = args.join(' ');
+    if (!text) return replyEmbed(message, 'Bewerbungstext', 'Benutzung: `!bewerbungstext Dein Text`', BOT_COLOR_RED);
+    await GuildConfig.findOneAndUpdate({ guildId: message.guild.id }, { applicationText: text }, { upsert: true, new: true });
+    await reactDone(message);
+    return replyEmbed(message, 'Bewerbungstext gespeichert', text, BOT_COLOR_GREEN);
+  }
+
+  // !application / !mod
+  if (command === '!application' || command === '!mod') {
+    const cfg = await getConfig(message.guild.id);
+    const txt = cfg?.applicationText;
+    if (txt) {
+      await reactDone(message);
+      return replyEmbed(message, `Bewerbung - ${message.guild.name}`, txt, BOT_COLOR_MAIN);
+    }
+    if (command === '!mod' && args.length) {
+      const target = message.mentions.members.first();
+      const text = args.filter(a => !a.startsWith('<@')).join(' ');
+      if (target && text) {
+        try { await target.send({ embeds: [new EmbedBuilder().setTitle('Nachricht vom Mod-Team').setDescription(text).setColor(BOT_COLOR_YELLOW).addFields({ name: 'Server', value: message.guild.name, inline: true }, { name: 'Von', value: message.author.tag, inline: true }).setTimestamp()] }); } catch {}
+        return replyEmbed(message, 'Mod-Nachricht gesendet', `Nachricht wurde an ${target} gesendet.`, BOT_COLOR_GREEN);
+      }
+    }
+    const mods = message.guild.members.cache.filter(m => !m.user.bot && (m.permissions.has(PermissionsBitField.Flags.ModerateMembers) || m.permissions.has(PermissionsBitField.Flags.Administrator)));
+    const list = mods.size ? [...mods.values()].slice(0, 20).map(m => `${m} - \`${m.user.tag}\``).join('\n') : 'Keine Mods gefunden.';
+    await reactDone(message);
+    return replyEmbed(message, `Mod-Team - ${message.guild.name}`, list, BOT_COLOR_MAIN);
+  }
+
+  return null;
+}
+
+// ============================================================================
+// 18. WELCOME + JOINROLE + LOGGER EVENTS
+// ============================================================================
+
+client.on('guildMemberAdd', async (member) => {
+  try {
+    // JoinRole
+    try {
+      const jr = await JoinRole.findOne({ guildId: member.guild.id });
+      if (jr && jr.enabled) {
+        const role = member.guild.roles.cache.get(jr.roleId);
+        if (role) await member.roles.add(role).catch(() => {});
+      }
+    } catch {}
+
+    // Welcome
+    const w = await WelcomeConfig.findOne({ guildId: member.guild.id });
+    if (w && w.enabled) {
+      const ch = member.guild.channels.cache.get(w.channelId) || await member.guild.channels.fetch(w.channelId).catch(() => null);
+      if (ch) {
+        const txt = w.text.replaceAll('{user}', `${member}`).replaceAll('{server}', member.guild.name).replaceAll('{member}', `${member.guild.memberCount}`);
+        ch.send({ embeds: [new EmbedBuilder().setTitle('Willkommen').setDescription(txt).setColor(BOT_COLOR_GREEN).setThumbnail(member.displayAvatarURL()).setTimestamp()] }).catch(() => {});
+      }
+    }
+  } catch {}
+});
+
+client.on('messageUpdate', async (o, n) => {
+  try {
+    if (!o.guild || o.author?.bot) return;
+    if (o.content === n.content) return;
+    const logId = await getLogChannel(o.guild.id);
+    if (!logId) return;
+    const ch = o.guild.channels.cache.get(logId) || await o.guild.channels.fetch(logId).catch(() => null);
+    if (!ch) return;
+    ch.send({ embeds: [new EmbedBuilder().setTitle('Nachricht bearbeitet').setColor(BOT_COLOR_YELLOW).addFields({ name: 'User', value: `${o.author} - \`${o.author.tag}\``, inline: true }, { name: 'Channel', value: `${o.channel}`, inline: true }, { name: 'Vorher', value: o.content?.slice(0, 1000) || 'Leer', inline: false }, { name: 'Nachher', value: n.content?.slice(0, 1000) || 'Leer', inline: false }).setFooter({ text: `User ID: ${o.author.id} | Message ID: ${o.id}` }).setTimestamp()] }).catch(() => {});
+  } catch {}
+});
+
+client.on('messageDelete', async (m) => {
+  try {
+    if (!m.guild || m.author?.bot) return;
+    const logId = await getLogChannel(m.guild.id);
+    if (!logId) return;
+    const ch = m.guild.channels.cache.get(logId) || await m.guild.channels.fetch(logId).catch(() => null);
+    if (!ch) return;
+    ch.send({ embeds: [new EmbedBuilder().setTitle('Nachricht gelöscht').setColor(BOT_COLOR_RED).addFields({ name: 'User', value: m.author ? `${m.author} - \`${m.author.tag}\`` : 'Unbekannt', inline: true }, { name: 'Channel', value: `${m.channel}`, inline: true }, { name: 'Inhalt', value: m.content?.slice(0, 1000) || 'Keine Text-Nachricht', inline: false }).setFooter({ text: `User ID: ${m.author?.id} | Message ID: ${m.id}` }).setTimestamp()] }).catch(() => {});
+  } catch {}
+});
+
+// ============================================================================
+// 19. VOICE XP - JOIN / LEAVE / MOVE
+// ============================================================================
+
+client.on('voiceStateUpdate', async (oldS, newS) => {
+  try {
+    const uid = newS.id;
+    const gid = newS.guild.id;
+
+    // Gejoint oder gewechselt
+    if (newS.channelId && !oldS.channelId) {
+      await VoiceSession.findOneAndUpdate({ guildId: gid, userId: uid }, { joinedAt: new Date() }, { upsert: true, new: true });
+      return;
+    }
+
+    // Geleft
+    if (!newS.channelId && oldS.channelId) {
+      const sess = await VoiceSession.findOne({ guildId: gid, userId: uid });
+      if (sess && sess.joinedAt) {
+        const diff = Date.now() - new Date(sess.joinedAt).getTime();
+        if (diff > 10000) {
+          let u = await getOrCreateLevel(uid, gid);
+          if (u) {
+            const member = await newS.guild.members.fetch(uid).catch(() => null);
+            const mult = member ? await getMultiplierForMember(member) : 1;
+            const gain = Math.floor((diff / 60000) * 10 * mult);
+            u.voiceTime += diff;
+            u.totalXp += gain;
+            u.xp += gain;
+            let leveled = false;
+            while (u.xp >= getNeededXp(u.level)) {
+              u.xp -= getNeededXp(u.level);
+              u.level += 1;
+              leveled = true;
+            }
+            await u.save();
+            if (leveled && member) {
+              const cfg = await GuildConfig.findOne({ guildId: gid });
+              let tc = null;
+              if (cfg?.levelupChannelId) tc = await newS.guild.channels.fetch(cfg.levelupChannelId).catch(() => null);
+              if (tc) await handleLevelUp(member, u, tc);
+            }
+          }
+        }
+      }
+      await VoiceSession.deleteOne({ guildId: gid, userId: uid });
+      return;
+    }
+
+    // Channel gewechselt - Session bleibt, Zeit wird gutgeschrieben und neu gestartet
+    if (newS.channelId && oldS.channelId && newS.channelId !== oldS.channelId) {
+      const sess = await VoiceSession.findOne({ guildId: gid, userId: uid });
+      if (sess && sess.joinedAt) {
+        const diff = Date.now() - new Date(sess.joinedAt).getTime();
+        if (diff > 10000) {
+          let u = await getOrCreateLevel(uid, gid);
+          if (u) {
+            u.voiceTime += diff;
+            u.totalXp += Math.floor((diff / 60000) * 10);
+            u.xp += Math.floor((diff / 60000) * 10);
+            while (u.xp >= getNeededXp(u.level)) {
+              u.xp -= getNeededXp(u.level);
+              u.level += 1;
+            }
+            await u.save();
+          }
+        }
+      }
+      await VoiceSession.findOneAndUpdate({ guildId: gid, userId: uid }, { joinedAt: new Date() }, { upsert: true, new: true });
+    }
+  } catch (e) {
+    console.log('[Voice] Fehler:', e.message);
+  }
+});
+
+// ============================================================================
+// 20. MESSAGE CREATE - HAUPT HANDLER - VERKNÜPFT ALLE TEILE
+// ============================================================================
+
+const xpCooldown = new Map();
+
+client.on('messageCreate', async (message) => {
+  try {
+    if (message.author.bot) return;
+    if (!message.guild) return;
+
+    const prefix = await getPrefix(message.guild.id);
+
+    // AFK Check - wenn jemand einen AFK User pingt
+    try {
+      if (message.mentions.users.size) {
+        for (const [, u] of message.mentions.users) {
+          if (u.id === message.author.id) continue;
+          const afk = await AFK.findOne({ guildId: message.guild.id, userId: u.id });
+          if (afk) {
+            message.reply({ embeds: [new EmbedBuilder().setTitle('AFK').setDescription(`${u} ist AFK.\nGrund: ${afk.reason}`).setColor(BOT_COLOR_YELLOW).setTimestamp()] }).catch(() => {});
+          }
+        }
+      }
+      // AFK zurücksetzen wenn AFK User schreibt
+      const myAfk = await AFK.findOne({ guildId: message.guild.id, userId: message.author.id });
+      if (myAfk) {
+        await AFK.deleteOne({ guildId: message.guild.id, userId: message.author.id });
+        message.reply({ embeds: [new EmbedBuilder().setTitle('Willkommen zurück').setDescription(`Du bist nicht mehr AFK. Du warst AFK wegen: ${myAfk.reason}`).setColor(BOT_COLOR_GREEN).setTimestamp()] }).catch(() => {});
+      }
+    } catch {}
+
+    // XP pro Nachricht - mit Cooldown 60s, mit Multiplier
+    try {
+      const key = `${message.guild.id}-${message.author.id}`;
+      const now = Date.now();
+      const last = xpCooldown.get(key) || 0;
+      if (now - last > 60000) {
+        xpCooldown.set(key, now);
+        const cfg = await getConfig(message.guild.id);
+        const min = cfg?.xpPerMessageMin || 5;
+        const max = cfg?.xpPerMessageMax || 15;
+        const base = min + Math.floor(Math.random() * (max - min + 1));
+        const mult = await getMultiplierForMember(message.member);
+        const gain = Math.floor(base * mult);
+        let u = await getOrCreateLevel(message.author.id, message.guild.id);
+        if (u) {
+          u.xp += gain;
+          u.totalXp += gain;
+          u.messages += 1;
+          u.lastMessageAt = new Date();
+          let leveled = false;
+          while (u.xp >= getNeededXp(u.level)) {
+            u.xp -= getNeededXp(u.level);
+            u.level += 1;
+            leveled = true;
+          }
+          await u.save();
+          if (leveled) await handleLevelUp(message.member, u, message.channel);
+        }
+      } else {
+        // Auch ohne XP: Nachrichten zählen
+        try {
+          await Level.findOneAndUpdate({ userId: message.author.id, guildId: message.guild.id }, { $inc: { messages: 1 } });
+        } catch {}
+      }
+    } catch (e) {
+      console.log('[XP] Fehler:', e.message);
+    }
+
+    // Nur Commands weiter
+    if (!message.content.startsWith(prefix)) return;
+    await reactLoading(message);
+
+    const without = message.content.slice(prefix.length).trim();
+    if (!without) return;
+    const parts = without.split(/\s+/);
+    const cmdName = parts[0].toLowerCase();
+    const command = prefix + cmdName;
+    const args = parts.slice(1);
+
+    // Reihenfolge: Admin -> Ticket -> Mod -> Level -> Economy -> Fun -> User -> Setup
+    let done = null;
+
+    done = await handleAdminPrefix(message, command, args);
+    if (done) return;
+
+    done = await handleTicketCommands(message, command, args, prefix);
+    if (done) return;
+
+    done = await handleModCommands(message, command, args, prefix);
+    if (done) return;
+
+    done = await handleLevelCommands(message, command, args, prefix);
+    if (done) return;
+
+    done = await handleEconomyCommands(message, command, args, prefix);
+    if (done) return;
+
+    done = await handleFunCommands(message, command, args, prefix);
+    if (done) return;
+
+    done = await handleUserCommands(message, command, args, prefix);
+    if (done) return;
+
+    done = await handleSetupCommands(message, command, args, prefix);
+    if (done) return;
+
+    // Nichts gefunden
+    await reactError(message);
+    return replyEmbed(message, 'Command nicht gefunden', `Der Command \`${prefix}${cmdName}\` existiert nicht. Schau mit \`${prefix}help\`.`, BOT_COLOR_RED);
+  } catch (e) {
+    console.log('[messageCreate] Fehler:', e.message);
+    try { await reactError(message); } catch {}
+  }
+});
+
+// ============================================================================
+// 21. INTERACTION CREATE - SLASH + BUTTONS
+// ============================================================================
+
+client.on('interactionCreate', async (i) => {
+  try {
+    // Slash Commands
+    if (i.isChatInputCommand()) {
+      await i.deferReply({ ephemeral: true }).catch(() => {});
+
+      // Admin Slash zuerst
+      const isAdm = await handleAdminSlash(i);
+      if (isAdm) return;
+
+      // Rank
+      if (i.commandName === 'rank') {
+        const u = await getOrCreateLevel(i.user.id, i.guild.id);
+        const needed = getNeededXp(u.level);
+        const percent = Math.min(100, Math.floor((u.xp / needed) * 100));
+        const bar = '█'.repeat(Math.floor(percent / 5)) + '░'.repeat(20 - Math.floor(percent / 5));
+        return i.editReply({ embeds: [new EmbedBuilder().setTitle(`Rank - ${i.user.username}`).setDescription(`Level ${u.level} | ${u.xp} / ${needed} XP\n\n${bar} ${percent}%\n\nNachrichten: ${u.messages} | Voice: ${formatVoice(u.voiceTime)}`).setColor(BOT_COLOR_MAIN).setTimestamp()] });
+      }
+
+      if (i.commandName === 'leaderboard') {
+        const top = await Level.find({ guildId: i.guild.id }).sort({ level: -1, xp: -1 }).limit(10);
+        if (!top.length) return i.editReply('Noch keiner auf dem Leaderboard.');
+        let desc = '';
+        for (let idx = 0; idx < top.length; idx++) {
+          const m = await i.guild.members.fetch(top[idx].userId).catch(() => null);
+          desc += `${idx + 1}. ${m ? m.user.username : 'Unbekannt'} - Level ${top[idx].level} | ${top[idx].xp} XP\n`;
+        }
+        return i.editReply({ embeds: [new EmbedBuilder().setTitle(`Leaderboard - ${i.guild.name}`).setDescription(desc).setColor(BOT_COLOR_YELLOW).setTimestamp()] });
+      }
+
+      if (i.commandName === '8ball') {
+        const frage = i.options.getString('frage');
+        const antworten = ['Ja, auf jeden Fall.', 'Nein, leider nicht.', 'Vielleicht.', 'Sehr wahrscheinlich.', 'Frag mich später nochmal.', 'Auf keinen Fall.', 'Das sieht gut aus.', 'Eher nicht.', 'Absolut ja.'];
+        const ant = antworten[Math.floor(Math.random() * antworten.length)];
+        return i.editReply({ embeds: [new EmbedBuilder().setTitle('Magic 8Ball').setDescription(`Frage: ${frage}\n\nAntwort: ${ant}`).setColor(BOT_COLOR_MAIN).setTimestamp()] });
+      }
+
+      if (i.commandName === 'sayembed') {
+        const text = i.options.getString('text');
+        const ch = i.channel;
+        await ch.send({ embeds: [new EmbedBuilder().setTitle('Nachricht').setDescription(text).setColor(BOT_COLOR_MAIN).setFooter({ text: `Gesendet von ${i.user.tag}` }).setTimestamp()] });
+        return i.editReply({ embeds: [new EmbedBuilder().setTitle('Gesendet').setDescription('Dein Embed wurde gesendet.').setColor(BOT_COLOR_GREEN).setTimestamp()] });
+      }
+
+      if (i.commandName === 'setlevel') {
+        if (!canMod(i.member)) return i.editReply('Keine Berechtigung. Nur Team.');
+        const t = i.options.getUser('user');
+        const lvl = i.options.getInteger('level');
+        const u = await getOrCreateLevel(t.id, i.guild.id);
+        u.level = lvl;
+        u.xp = 0;
+        await u.save();
+        return i.editReply({ embeds: [new EmbedBuilder().setTitle('Level gesetzt').setDescription(`${t} ist jetzt Level ${lvl}.`).setColor(BOT_COLOR_GREEN).setTimestamp()] });
+      }
+
+      if (i.commandName === 'ticket') {
+        const setup = await TicketSetup.findOne({ guildId: i.guild.id });
+        if (!setup?.categoryId) return i.editReply('Kein Ticket-System. Ein Admin muss zuerst `!ticketkategorie <ID>` setzen.');
+        const ex = await Ticket.findOne({ guildId: i.guild.id, userId: i.user.id, status: 'open' });
+        if (ex) return i.editReply(`Du hast schon ein Ticket: <#${ex.channelId}>`);
+        const reason = i.options.getString('grund') || 'Über Slash erstellt';
+        const ch = await i.guild.channels.create({ name: `ticket-${cleanUsername(i.user.username)}`, type: ChannelType.GuildText, parent: setup.categoryId, permissionOverwrites: [{ id: i.guild.id, deny: [PermissionsBitField.Flags.ViewChannel] }, { id: i.user.id, allow: [PermissionsBitField.Flags.ViewChannel, PermissionsBitField.Flags.SendMessages, PermissionsBitField.Flags.ReadMessageHistory] }, { id: i.guild.members.me.id, allow: [PermissionsBitField.Flags.ViewChannel, PermissionsBitField.Flags.SendMessages, PermissionsBitField.Flags.ManageChannels] }] }).catch(() => null);
+        if (!ch) return i.editReply('Ticket-Kategorie nicht gefunden.');
+        await Ticket.create({ guildId: i.guild.id, userId: i.user.id, userTag: i.user.tag, channelId: ch.id, reason });
+        await ch.send({ content: `<@${i.user.id}>`, embeds: [new EmbedBuilder().setTitle('Neues Ticket').setDescription(`Grund: ${reason}\nBitte beschreibe dein Anliegen genau.`).setColor(BOT_COLOR_MAIN).setTimestamp()], components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('ticket_close').setLabel('Schliessen').setStyle(ButtonStyle.Danger), new ButtonBuilder().setCustomId('ticket_claim').setLabel('Claimen').setStyle(ButtonStyle.Primary))] });
+        return i.editReply({ embeds: [new EmbedBuilder().setTitle('Ticket erstellt').setDescription(`Dein Ticket: ${ch}\nGrund: ${reason}`).setColor(BOT_COLOR_GREEN).setTimestamp()] });
+      }
+
+      if (i.commandName === 'help') {
+        return i.editReply({ embeds: [new EmbedBuilder().setTitle('Beni Bot - Commands').setDescription('Alle Commands funktionieren als Slash `/` und als Prefix `!`.\n\n**Admin:** /admin panel, ban, kick, mute, unmute, unban, warn, clear\n**Moderation:** !ban, !kick, !mute, !tempban, !warn, !clear, !blacklist, !free\n**Ticket:** !ticket, !ticketsetup, !close, !claim, !add, !remove\n**Level:** !rank, !leaderboard, !daily, !topvoice, !topchat\n**Economy:** !balance, !pay, !work, !deposit, !withdraw, !coinflip\n**Fun:** !8ball, !poll, !suggest, !giveaway, !remember\n**User:** !avatar, !banner, !userinfo, !afk, !history, !report\n**Setup:** !setprefix, !enablewm, !messagelog, !joinrole, !help').setColor(BOT_COLOR_MAIN).setTimestamp()] });
+      }
+
+      if (i.commandName === 'balance') {
+        const eco = await Economy.findOne({ userId: i.user.id, guildId: i.guild.id });
+        return i.editReply({ embeds: [new EmbedBuilder().setTitle(`Balance - ${i.user.username}`).setDescription(`Coins: ${formatNumber(eco?.coins || 0)}\nBank: ${formatNumber(eco?.bank || 0)}\nGesamt: ${formatNumber((eco?.coins || 0) + (eco?.bank || 0))}`).setColor(BOT_COLOR_YELLOW).setTimestamp()] });
+      }
+
+      if (i.commandName === 'ping') {
+        return i.editReply({ embeds: [new EmbedBuilder().setTitle('Pong').setDescription(`Ping: ${client.ws.ping}ms`).setColor(BOT_COLOR_GREEN).setTimestamp()] });
+      }
+
+      if (i.commandName === 'avatar') {
+        const t = i.options.getUser('user') || i.user;
+        const url = t.displayAvatarURL({ size: 1024, extension: 'png', forceStatic: false });
+        return i.editReply({ embeds: [new EmbedBuilder().setTitle(`Avatar von ${t.username}`).setDescription(`[Avatar öffnen](${url})`).setColor(BOT_COLOR_MAIN).setImage(url).setTimestamp()] });
+      }
+
+      if (i.commandName === 'userinfo') {
+        const t = i.options.getUser('user') || i.user;
+        const m = await i.guild.members.fetch(t.id).catch(() => null);
+        const lvl = await Level.findOne({ userId: t.id, guildId: i.guild.id });
+        return i.editReply({ embeds: [new EmbedBuilder().setTitle(`Userinfo - ${t.username}`).setDescription(`ID: \`${t.id}\`\nAccount: <t:${Math.floor(t.createdTimestamp / 1000)}:D>\nBeigetreten: ${m?.joinedTimestamp ? `<t:${Math.floor(m.joinedTimestamp / 1000)}:D>` : 'Unbekannt'}\nLevel: ${lvl ? `Level ${lvl.level} | ${lvl.xp} XP` : 'Noch kein Level'}\nNachrichten: ${lvl?.messages || 0} | Voice: ${formatVoice(lvl?.voiceTime || 0)}`).setColor(BOT_COLOR_MAIN).setThumbnail(t.displayAvatarURL()).setTimestamp()] });
+      }
+
+      return;
+    }
+
+    // Buttons - Giveaway
+    if (i.isButton() && i.customId.startsWith('giveaway_')) {
+      const gwId = i.customId.replace('giveaway_', '');
+      const gw = await Giveaway.findById(gwId).catch(() => null);
+      if (!gw || gw.ended) return i.reply({ content: 'Dieses Giveaway ist schon vorbei.', ephemeral: true }).catch(() => {});
+      if (gw.participants.includes(i.user.id)) return i.reply({ content: 'Du nimmst schon teil.', ephemeral: true }).catch(() => {});
+      gw.participants.push(i.user.id);
+      await gw.save();
+      return i.reply({ embeds: [new EmbedBuilder().setTitle('Teilnahme bestätigt').setDescription(`Du nimmst am Giveaway ${gw.prize} teil.`).setColor(BOT_COLOR_GREEN).setTimestamp()], ephemeral: true }).catch(() => {});
+    }
+
+    // Buttons - Ticket Create
+    if (i.isButton() && i.customId === 'ticket_create') {
+      await i.deferReply({ ephemeral: true }).catch(() => {});
+      const setup = await TicketSetup.findOne({ guildId: i.guild.id });
+      if (!setup?.categoryId) return i.editReply({ embeds: [new EmbedBuilder().setTitle('Kein Ticket-System').setDescription('Ein Admin muss zuerst `!ticketkategorie <ID>` setzen.').setColor(BOT_COLOR_RED)] }).catch(() => {});
+      const ex = await Ticket.findOne({ guildId: i.guild.id, userId: i.user.id, status: 'open' });
+      if (ex) return i.editReply({ embeds: [new EmbedBuilder().setTitle('Ticket vorhanden').setDescription(`Du hast schon ein Ticket: <#${ex.channelId}>`).setColor(BOT_COLOR_RED)] }).catch(() => {});
+      const ch = await i.guild.channels.create({ name: `ticket-${cleanUsername(i.user.username)}`, type: ChannelType.GuildText, parent: setup.categoryId, permissionOverwrites: [{ id: i.guild.id, deny: [PermissionsBitField.Flags.ViewChannel] }, { id: i.user.id, allow: [PermissionsBitField.Flags.ViewChannel, PermissionsBitField.Flags.SendMessages, PermissionsBitField.Flags.ReadMessageHistory] }, { id: i.guild.members.me.id, allow: [PermissionsBitField.Flags.ViewChannel, PermissionsBitField.Flags.SendMessages, PermissionsBitField.Flags.ManageChannels] }] }).catch(() => null);
+      if (!ch) return i.editReply({ embeds: [new EmbedBuilder().setTitle('Fehler').setDescription('Ticket-Kategorie nicht gefunden.').setColor(BOT_COLOR_RED)] }).catch(() => {});
+      await Ticket.create({ guildId: i.guild.id, userId: i.user.id, userTag: i.user.tag, channelId: ch.id, reason: 'Über Panel erstellt' });
+      await ch.send({ content: `<@${i.user.id}>`, embeds: [new EmbedBuilder().setTitle('Neues Ticket').setDescription('Bitte beschreibe dein Anliegen so genau wie möglich.').setColor(BOT_COLOR_MAIN).setTimestamp()], components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('ticket_close').setLabel('Schliessen').setStyle(ButtonStyle.Danger), new ButtonBuilder().setCustomId('ticket_claim').setLabel('Claimen').setStyle(ButtonStyle.Primary))] });
+      return i.editReply({ embeds: [new EmbedBuilder().setTitle('Ticket erstellt').setDescription(`Dein Ticket: ${ch}`).setColor(BOT_COLOR_GREEN)] }).catch(() => {});
+    }
+
+    // Buttons - Ticket Close
+    if (i.isButton() && i.customId === 'ticket_close') {
+      const t = await Ticket.findOne({ channelId: i.channel.id, status: 'open' });
+      if (!t) return i.reply({ embeds: [new EmbedBuilder().setTitle('Kein Ticket').setDescription('Kein offenes Ticket.').setColor(BOT_COLOR_RED)], ephemeral: true }).catch(() => {});
+      const isOwnerTicket = t.userId === i.user.id;
+      const member = await i.guild.members.fetch(i.user.id).catch(() => null);
+      const isMod = member ? canMod(member) : false;
+      if (!isOwnerTicket && !isMod) return i.reply({ embeds: [new EmbedBuilder().setTitle('Keine Berechtigung').setDescription('Nur Ticket-Ersteller oder Team kann schliessen.').setColor(BOT_COLOR_RED)], ephemeral: true }).catch(() => {});
+      await i.reply({ embeds: [new EmbedBuilder().setTitle('Ticket wird geschlossen').setDescription(`Geschlossen von ${i.user.tag}. Channel wird in 5 Sekunden gelöscht.`).setColor(BOT_COLOR_DARK).setTimestamp()] }).catch(() => {});
+      t.status = 'closed';
+      await t.save();
+      setTimeout(() => i.channel.delete().catch(() => {}), 5000);
+      return;
+    }
+
+    // Buttons - Ticket Claim
+    if (i.isButton() && i.customId === 'ticket_claim') {
+      const t = await Ticket.findOne({ channelId: i.channel.id, status: 'open' });
+      if (!t) return i.reply({ embeds: [new EmbedBuilder().setTitle('Kein Ticket').setDescription('Kein offenes Ticket.').setColor(BOT_COLOR_RED)], ephemeral: true }).catch(() => {});
+      if (t.claimedBy) return i.reply({ embeds: [new EmbedBuilder().setTitle('Bereits geclaimt').setDescription(`Geclaimt von ${t.claimedByTag}`).setColor(BOT_COLOR_YELLOW)], ephemeral: true }).catch(() => {});
+      t.claimedBy = i.user.id;
+      t.claimedByTag = i.user.tag;
+      await t.save();
+      return i.reply({ embeds: [new EmbedBuilder().setTitle('Ticket geclaimt').setDescription(`${i.user.tag} kümmert sich jetzt um dieses Ticket.`).setColor(BOT_COLOR_GREEN).setTimestamp()] }).catch(() => {});
+    }
+
+    // Buttons - Admin Hilfe
+    if (i.isButton() && i.customId === 'admin_ban_help') {
+      return i.reply({ content: 'Ban: `/admin ban @User Grund` oder `!admin ban @User Grund`', ephemeral: true }).catch(() => {});
+    }
+    if (i.isButton() && i.customId === 'admin_mute_help') {
+      return i.reply({ content: 'Mute: `/admin mute @User 10m Grund` oder `!admin mute @User 10m Grund`', ephemeral: true }).catch(() => {});
+    }
+    if (i.isButton() && i.customId === 'admin_clear_help') {
+      return i.reply({ content: 'Clear: `/admin clear 20` oder `!admin clear 20`', ephemeral: true }).catch(() => {});
+    }
+
+  } catch (e) {
+    console.log('[interactionCreate] Fehler:', e.message);
+  }
+});
+
+// ============================================================================
+// 22. LOGIN + RENDER KEEP ALIVE
+// ============================================================================
+
+const TOKEN = process.env.DISCORD_TOKEN || process.env.TOKEN;
+if (!TOKEN) {
+  console.log('[FATAL] Kein DISCORD_TOKEN / TOKEN in Render gesetzt!');
+} else {
+  client.login(TOKEN).then(() => {
+    console.log('[Login] Bot läuft - v9.0');
+  }).catch((e) => {
+    console.log('[Login] Fehler:', e.message);
+  });
+}
+
+// ============================================================================
+// ENDE BENI BOT v9.0 - TEIL 1 + 2 + 3 KOMPLETT
+// ============================================================================
+// CHECKLISTE FÜR RENDER:
+// - DISCORD_TOKEN = dein Bot Token
+// - MONGO_URL = deine MongoDB Connection String
+// - PORT = 10000 (oder leer lassen)
+// - Build Command: npm install
+// - Start Command: node index.js
+// - Datei muss index.js heissen oder Start Command anpassen
+// - Lade-Emoji ID oben bei LOADING_EMOJI eintragen
+// - Bot braucht in Discord: Administrator oder alle Permissions
+// - Slash Commands erscheinen nach 1-2 Minuten nach Start
+// ============================================================================
